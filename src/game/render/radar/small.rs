@@ -140,20 +140,6 @@ impl Game {
                 3.0,
             );
         }
-        if self.tuning.ball_location {
-            for ball in self.network_world.powerballs.values() {
-                let (color, size) =
-                    powerball_radar_style(ball.radar_kind(&self.network_world, viewer_frequency));
-                draw_radar_view_dot(
-                    &view,
-                    x,
-                    y,
-                    ball.display_position(&self.network_world, &self.tuning),
-                    color,
-                    size,
-                );
-            }
-        }
         for bot in self.bots.iter().filter(|bot| bot.respawn_timer <= 0.0) {
             draw_radar_view_dot(
                 &view,
@@ -217,6 +203,18 @@ impl Game {
             self_size,
             self_color,
         );
+        if self.tuning.ball_location {
+            for ball in self.network_world.powerballs.values() {
+                draw_radar_view_dot(
+                    &view,
+                    x,
+                    y,
+                    self.powerball_map_position(ball),
+                    POWERBALL_RADAR_COLOR,
+                    4.0,
+                );
+            }
+        }
         draw_rectangle_lines(x, y, dim, dim, 1.0, Color::from_rgba(165, 175, 190, 180));
         self.draw_radar_time_sector_label(y);
     }

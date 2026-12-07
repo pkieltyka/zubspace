@@ -994,7 +994,12 @@ fn preview_detected_damage_hits(
         if player_id == hit.victim_id
             || !client.alive
             || client.player.ship >= 8
-            || (client.player.frequency == shooter_frequency && player_id != hit.owner_id)
+            || state.blast_spares(
+                player_id,
+                client.player.frequency,
+                hit.owner_id,
+                shooter_frequency,
+            )
         {
             continue;
         }
@@ -1032,7 +1037,12 @@ fn preview_detected_damage_hits(
     for bot in state.bots.iter().filter(|bot| bot.alive()) {
         let player_id = bot.player.id;
         if player_id == hit.victim_id
-            || (bot.player.frequency == shooter_frequency && player_id != hit.owner_id)
+            || state.blast_spares(
+                player_id,
+                bot.player.frequency,
+                hit.owner_id,
+                shooter_frequency,
+            )
         {
             continue;
         }
@@ -1159,7 +1169,12 @@ fn preview_detected_damage_hits_from_collision(
     let projectile = state.active_projectiles.projectile(hit.projectile_id);
     for hull in hulls {
         if hull.player_id == hit.victim_id
-            || (hull.frequency == shooter_frequency && hull.player_id != hit.owner_id)
+            || state.blast_spares(
+                hull.player_id,
+                hull.frequency,
+                hit.owner_id,
+                shooter_frequency,
+            )
         {
             continue;
         }
@@ -2094,6 +2109,11 @@ fn build_bot_kill_pipeline(
     }
     let respawn_at_tick =
         crate::continuum::continuum_tick_add(hit.tick, arena_respawn_delay_ticks());
+    let on_record = state.kill_on_record(hit.owner_id, hit.victim_id);
+    let bots_earn_points = !state.config.bots_earn_no_points;
+    // This path's victim is always a bot.
+    let people_earn_from_bot_kills = !state.config.bot_kills_earn_no_points;
+    let team_kill = state.team_kill(hit.owner_id, hit.victim_id);
     let (killed_bounty, death_x, death_y, death_velocity, next_life_seq, victim_score) = {
         let victim = state.bot_mut(hit.victim_id)?;
         let captured = (
@@ -2107,7 +2127,9 @@ fn build_bot_kill_pipeline(
         victim.velocity_x = 0.0;
         victim.velocity_y = 0.0;
         victim.respawn_at_tick = Some(respawn_at_tick);
-        victim.player.losses = victim.player.losses.saturating_add(1);
+        if on_record {
+            victim.player.losses = victim.player.losses.saturating_add(1);
+        }
         victim.player.flags = 0;
         let next_life_seq = victim.advance_life();
         (
@@ -2137,14 +2159,16 @@ fn build_bot_kill_pipeline(
         .filter(|killer| killer.joined && killer.session_id == shooter_runtime.session.session_id)
     {
         let killer_same_life = killer.life_seq == hit.owner_life_seq;
-        killer.player.wins = killer.player.wins.saturating_add(1);
-        if hit.owner_id != hit.victim_id {
+        if on_record {
+            killer.player.wins = killer.player.wins.saturating_add(1);
+        }
+        if hit.owner_id != hit.victim_id && people_earn_from_bot_kills && !team_kill {
             killer.player.kill_points = killer
                 .player
                 .kill_points
                 .saturating_add(u32::from(killed_bounty));
         }
-        if killer_same_life && hit.owner_id != hit.victim_id && killed_bounty > 0 {
+        if killer_same_life && hit.owner_id != hit.victim_id && killed_bounty > 0 && !team_kill {
             killer.server_bounty = killer
                 .server_bounty
                 .saturating_add(arena_bounty_increase_for_kill());
@@ -2156,14 +2180,16 @@ fn build_bot_kill_pipeline(
         .filter(|killer| killer.session_id == shooter_runtime.session.session_id)
     {
         let killer_same_life = killer.life_seq == hit.owner_life_seq;
-        killer.player.wins = killer.player.wins.saturating_add(1);
-        if hit.owner_id != hit.victim_id {
+        if on_record {
+            killer.player.wins = killer.player.wins.saturating_add(1);
+        }
+        if hit.owner_id != hit.victim_id && bots_earn_points && !team_kill {
             killer.player.kill_points = killer
                 .player
                 .kill_points
                 .saturating_add(u32::from(killed_bounty));
         }
-        if killer_same_life && hit.owner_id != hit.victim_id && killed_bounty > 0 {
+        if killer_same_life && hit.owner_id != hit.victim_id && killed_bounty > 0 && !team_kill {
             killer.bounty = killer
                 .bounty
                 .saturating_add(arena_bounty_increase_for_kill());
@@ -2290,6 +2316,9 @@ fn build_kill_pipeline(
     // Apply victim death state.
     let victim_next_life_seq;
     let victim_respawn_at_tick;
+    let on_record = state.kill_on_record(killer_id, victim_id);
+    let bots_earn_points = !state.config.bots_earn_no_points;
+    let team_kill = state.team_kill(killer_id, victim_id);
     {
         let victim = state.clients.get_mut(&victim_id)?;
         victim.alive = false;
@@ -2300,7 +2329,9 @@ fn build_kill_pipeline(
         victim_respawn_at_tick = victim
             .respawn_at_tick
             .expect("death always installs a respawn deadline");
-        victim.player.losses = victim.player.losses.saturating_add(1);
+        if on_record {
+            victim.player.losses = victim.player.losses.saturating_add(1);
+        }
         victim.player.flags = 0;
         victim.clear_server_runtime();
         score_packets.push(score_update(&victim.player));
@@ -2332,15 +2363,17 @@ fn build_kill_pipeline(
         .filter(|killer| killer.joined && killer.session_id == shooter_runtime.session.session_id)
     {
         let killer_same_life = killer.life_seq == hit.owner_life_seq;
-        killer.player.wins = killer.player.wins.saturating_add(1);
-        if hit.owner_id != hit.victim_id {
+        if on_record {
+            killer.player.wins = killer.player.wins.saturating_add(1);
+        }
+        if hit.owner_id != hit.victim_id && !team_kill {
             killer.player.kill_points = killer
                 .player
                 .kill_points
                 .saturating_add(u32::from(killed_bounty));
         }
         if killer_same_life && killer_id != victim_id {
-            if killed_bounty > 0 {
+            if killed_bounty > 0 && !team_kill {
                 killer.server_bounty = killer
                     .server_bounty
                     .saturating_add(arena_bounty_increase_for_kill());
@@ -2355,14 +2388,16 @@ fn build_kill_pipeline(
         .filter(|killer| killer.session_id == shooter_runtime.session.session_id)
     {
         let killer_same_life = killer.life_seq == hit.owner_life_seq;
-        killer.player.wins = killer.player.wins.saturating_add(1);
-        if hit.owner_id != hit.victim_id {
+        if on_record {
+            killer.player.wins = killer.player.wins.saturating_add(1);
+        }
+        if hit.owner_id != hit.victim_id && bots_earn_points && !team_kill {
             killer.player.kill_points = killer
                 .player
                 .kill_points
                 .saturating_add(u32::from(killed_bounty));
         }
-        if killer_same_life && killed_bounty > 0 {
+        if killer_same_life && killed_bounty > 0 && !team_kill {
             killer.bounty = killer
                 .bounty
                 .saturating_add(arena_bounty_increase_for_kill());
@@ -6419,6 +6454,122 @@ mod tests {
     }
 
     #[test]
+    fn bots_off_record_keeps_bot_kills_out_of_wins_and_losses() {
+        let state = Arc::new(Mutex::new(ServerState {
+            config: crate::config::ServerConfig {
+                bot_count: 1,
+                bots_off_record: true,
+                ..crate::config::ServerConfig::default()
+            },
+            ..ServerState::default()
+        }));
+        state.lock().expect("state").initialize_configured_bots();
+        let (tx, _rx) = mpsc::channel();
+        let shooter = register_connection(&state, tx);
+        join_arena(&state, shooter, 0);
+        let (bot_id, bot_life, x, y, shooter_life, before) = {
+            let mut guard = state.lock().expect("state");
+            let bot = guard.bots.first_mut().expect("configured bot");
+            bot.energy = 1;
+            let ids = (bot.player.id, bot.life_seq, bot.x as u16, bot.y as u16);
+            let shooter_player = guard.clients[&shooter].player.clone();
+            (
+                ids.0,
+                ids.1,
+                ids.2,
+                ids.3,
+                guard.clients[&shooter].life_seq,
+                shooter_player,
+            )
+        };
+        let hit = ProjectileHit {
+            projectile_id: 701,
+            owner_id: shooter,
+            owner_life_seq: shooter_life,
+            victim_id: bot_id,
+            victim_life_seq: bot_life,
+            weapon_data: 1,
+            x,
+            y,
+            tick: 50,
+        };
+        assert_eq!(
+            try_apply_server_detected_hit_with_broadcast(&state, &hit),
+            DetectedHitApplication::Applied
+        );
+        let guard = state.lock().expect("state");
+        let bot = guard.bot(bot_id).expect("bot remains rostered");
+        assert!(!bot.alive(), "the kill itself still happens");
+        assert_eq!(bot.player.losses, 0, "the bot's record is unchanged");
+        let shooter_player = &guard.clients[&shooter].player;
+        assert_eq!(shooter_player.wins, before.wins, "no win for a bot kill");
+        assert_eq!(shooter_player.losses, before.losses);
+    }
+
+    #[test]
+    fn bot_kills_earn_no_points_only_when_set() {
+        for (setting, expect_points) in [(false, true), (true, false)] {
+            let state = Arc::new(Mutex::new(ServerState {
+                config: crate::config::ServerConfig {
+                    bot_count: 1,
+                    bot_kills_earn_no_points: setting,
+                    ..crate::config::ServerConfig::default()
+                },
+                ..ServerState::default()
+            }));
+            state.lock().expect("state").initialize_configured_bots();
+            let (tx, _rx) = mpsc::channel();
+            let shooter = register_connection(&state, tx);
+            join_arena(&state, shooter, 0);
+            let hit = {
+                let mut guard = state.lock().expect("state");
+                let shooter_life = guard.clients[&shooter].life_seq;
+                let bot = guard.bots.first_mut().expect("configured bot");
+                bot.energy = 1;
+                bot.bounty = 50;
+                ProjectileHit {
+                    projectile_id: 702,
+                    owner_id: shooter,
+                    owner_life_seq: shooter_life,
+                    victim_id: bot.player.id,
+                    victim_life_seq: bot.life_seq,
+                    weapon_data: 1,
+                    x: bot.x as u16,
+                    y: bot.y as u16,
+                    tick: 50,
+                }
+            };
+            assert_eq!(
+                try_apply_server_detected_hit_with_broadcast(&state, &hit),
+                DetectedHitApplication::Applied
+            );
+            let guard = state.lock().expect("state");
+            let shooter_player = &guard.clients[&shooter].player;
+            assert_eq!(
+                shooter_player.kill_points > 0,
+                expect_points,
+                "bot_kills_earn_no_points = {setting}"
+            );
+            assert_eq!(shooter_player.wins, 1, "the win still counts");
+        }
+    }
+
+    #[test]
+    fn kill_on_record_excludes_any_kill_involving_a_bot_only_when_set() {
+        let bot = crate::state::SERVER_BOT_ID_BASE;
+        let mut state = ServerState::default();
+        for (killer, victim) in [(1, 2), (1, bot), (bot, 1), (bot, bot + 1), (1, 1)] {
+            assert!(state.kill_on_record(killer, victim), "off by default");
+        }
+        state.config.bots_off_record = true;
+        assert!(state.kill_on_record(1, 2), "people still count");
+        assert!(state.kill_on_record(1, 1), "a self-kill still counts");
+        assert!(!state.kill_on_record(1, bot), "person kills bot");
+        assert!(!state.kill_on_record(bot, 1), "bot kills person");
+        assert!(!state.kill_on_record(bot, bot + 1), "bot kills bot");
+    }
+
+    #[test]
     fn human_bomb_kills_server_bot_through_production_damage_dispatch() {
         let state = Arc::new(Mutex::new(ServerState {
             config: crate::config::ServerConfig {
@@ -6887,6 +7038,117 @@ mod tests {
     }
 
     #[test]
+    fn friendly_bomb_blasts_hit_a_teammate_as_a_team_kill_only_when_set() {
+        for friendly in [false, true] {
+            let state = Arc::new(Mutex::new(ServerState {
+                config: crate::config::ServerConfig {
+                    bot_count: 2,
+                    friendly_bomb_blasts: friendly,
+                    ..crate::config::ServerConfig::default()
+                },
+                ..ServerState::default()
+            }));
+            state.lock().expect("state").initialize_configured_bots();
+            let (tx, _rx) = mpsc::channel();
+            let shooter = register_connection(&state, tx);
+            join_arena(&state, shooter, 0);
+            let (enemy_id, enemy_bounty, teammate_id, hit) = {
+                let mut guard = state.lock().expect("state");
+                let shooter_frequency = guard.clients[&shooter].player.frequency;
+                set_damage_fixture_client(&mut guard, shooter, 700, 1_000, 1_700);
+                // The first bot is an enemy taking the direct hit; the second
+                // shares the bomber's frequency and sits inside the blast.
+                for (index, (x, frequency)) in [
+                    (1_040.0, shooter_frequency.wrapping_add(1)),
+                    (1_080.0, shooter_frequency),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let bot = &mut guard.bots[index];
+                    bot.player.frequency = frequency;
+                    bot.x = x;
+                    bot.y = 1_000.0;
+                    bot.energy = 1;
+                    bot.max_energy = 1_700;
+                    bot.bounty = 20 + index as u16;
+                }
+                (
+                    guard.bots[0].player.id,
+                    guard.bots[0].bounty,
+                    guard.bots[1].player.id,
+                    ProjectileHit {
+                        projectile_id: 708,
+                        owner_id: shooter,
+                        owner_life_seq: guard.clients[&shooter].life_seq,
+                        victim_id: guard.bots[0].player.id,
+                        victim_life_seq: guard.bots[0].life_seq,
+                        weapon_data: 4 | (1 << 5),
+                        x: 1_000,
+                        y: 1_000,
+                        tick: 57,
+                    },
+                )
+            };
+
+            assert_eq!(
+                try_apply_server_detected_hit_with_broadcast(&state, &hit),
+                DetectedHitApplication::Applied
+            );
+            let guard = state.lock().expect("state");
+            assert!(!guard.bot(enemy_id).unwrap().alive());
+            assert_eq!(
+                guard.bot(teammate_id).unwrap().alive(),
+                !friendly,
+                "friendly_bomb_blasts = {friendly}"
+            );
+            let teammate = guard.bot(teammate_id).unwrap();
+            assert_eq!(teammate.player.losses, 0, "a team kill is off the record");
+            let shooter_player = &guard.clients[&shooter].player;
+            assert_eq!(shooter_player.wins, 1, "only the enemy kill counts");
+            assert_eq!(
+                shooter_player.kill_points,
+                u32::from(enemy_bounty),
+                "no points for the teammate"
+            );
+        }
+    }
+
+    #[test]
+    fn team_kills_and_blast_sparing_follow_friendly_bomb_blasts() {
+        let mut state = ServerState {
+            config: crate::config::ServerConfig {
+                bot_count: 3,
+                ..crate::config::ServerConfig::default()
+            },
+            ..ServerState::default()
+        };
+        state.initialize_configured_bots();
+        state.bots[0].player.frequency = 0;
+        state.bots[1].player.frequency = 0;
+        state.bots[2].player.frequency = 1;
+        let [a, b, c] = [0, 1, 2].map(|index| state.bots[index].player.id);
+        assert!(
+            state.team_kill(a, b),
+            "a teammate kill is a team kill whatever the blast setting"
+        );
+        assert!(!state.kill_on_record(a, b), "and is off the record");
+        assert!(
+            state.blast_spares(b, 0, a, 0),
+            "teammates are spared by default"
+        );
+        assert!(!state.blast_spares(a, 0, a, 0), "the bomber never is");
+        assert!(!state.blast_spares(c, 1, a, 0), "enemies never are");
+        state.config.friendly_bomb_blasts = true;
+        assert!(!state.blast_spares(b, 0, a, 0));
+        assert!(state.team_kill(a, b));
+        assert!(!state.kill_on_record(a, b), "a team kill is off the record");
+        assert!(!state.team_kill(a, a), "a self-kill is not a team kill");
+        assert!(!state.team_kill(a, c), "an enemy kill is not a team kill");
+        assert!(state.kill_on_record(a, c));
+    }
+
+    #[test]
     fn projectile_terminal_reserves_spectator_capacity_before_bot_damage_and_survives_soft_cutover()
     {
         let state = Arc::new(Mutex::new(ServerState {
@@ -7143,6 +7405,48 @@ mod tests {
         assert!(!guard.bots[0].alive());
         assert_eq!(guard.bots[0].player.losses, 1);
         assert_eq!(guard.bots[1].player.wins, 1);
+    }
+
+    #[test]
+    fn bots_earn_no_points_keeps_a_bot_kill_out_of_the_bots_score() {
+        let state = Arc::new(Mutex::new(ServerState {
+            config: crate::config::ServerConfig {
+                bot_count: 2,
+                bots_off_record: true,
+                bots_earn_no_points: true,
+                ..crate::config::ServerConfig::default()
+            },
+            ..ServerState::default()
+        }));
+        state.lock().unwrap().initialize_configured_bots();
+        let (lethal, killer_bounty) = {
+            let mut guard = state.lock().unwrap();
+            guard.bots[0].energy = 1;
+            guard.bots[0].bounty = 40;
+            let hit = ProjectileHit {
+                projectile_id: 9_200,
+                owner_id: guard.bots[1].player.id,
+                owner_life_seq: guard.bots[1].life_seq,
+                victim_id: guard.bots[0].player.id,
+                victim_life_seq: guard.bots[0].life_seq,
+                weapon_data: 2 | (2 << 5),
+                x: guard.bots[0].x.round() as u16,
+                y: guard.bots[0].y.round() as u16,
+                tick: 100,
+            };
+            (hit, guard.bots[1].bounty)
+        };
+        assert_eq!(
+            try_apply_server_detected_hit_with_broadcast(&state, &lethal),
+            DetectedHitApplication::Applied
+        );
+        let guard = state.lock().unwrap();
+        assert!(!guard.bots[0].alive(), "the kill itself still happens");
+        let killer = &guard.bots[1];
+        assert_eq!(killer.player.kill_points, 0, "no kill points for a bot");
+        assert_eq!(killer.player.wins, 0);
+        assert_eq!(guard.bots[0].player.losses, 0);
+        assert!(killer.bounty > killer_bounty, "its bounty still grows");
     }
 
     #[test]

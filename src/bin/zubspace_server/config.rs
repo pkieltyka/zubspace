@@ -123,11 +123,33 @@ pub(crate) struct ServerConfig {
     pub(crate) listen_addr_source: BindSource,
     pub(crate) default_zone: String,
     pub(crate) zone_bundle_root: Option<String>,
+    /// Directory of zone news that replaces a zone's bundled `news.txt`
+    /// without rebuilding: `<zone id>.txt` (for example `17th-parallel.txt`).
+    /// Read on every news request, so edits apply to the next player who
+    /// enters. A zone without a file there keeps its bundled news.
+    pub(crate) news_dir: Option<String>,
+    /// Zones other Zubspace instances host (`[[remote_zone]]` tables).
+    pub(crate) remote_zones: Vec<crate::remote_zones::RemoteZone>,
     pub(crate) allow_zone_overrides: bool,
+    /// Let an arena login switch this process to another zone in its catalog
+    /// while no human plays. On by default; `--no-zone-switching` (or
+    /// `allow_zone_switching = false`) keeps an instance on its `zone`.
+    pub(crate) allow_zone_switching: bool,
     pub(crate) max_players: usize,
     pub(crate) bot_count: usize,
     /// Product spawn policy, independent of displayed bounty or prize weights.
     pub(crate) maxed_spawn_loadout: bool,
+    /// Kills that involve a bot, as killer or victim, leave everyone's wins
+    /// and losses unchanged. Points, bounty and the kill message still count.
+    pub(crate) bots_off_record: bool,
+    /// Bots gain no points: no kill points for their kills and no flag
+    /// points from turf payouts or soccer goals. Their bounty still grows.
+    pub(crate) bots_earn_no_points: bool,
+    /// People gain no kill points for killing a bot. Their bounty still grows.
+    pub(crate) bot_kills_earn_no_points: bool,
+    /// A bomb blast also damages the bomber's teammates. A teammate killed
+    /// this way is a team kill: no kill points, bounty or wins and losses.
+    pub(crate) friendly_bomb_blasts: bool,
     /// Validated zero-based ship indices; external settings use ship numbers 1–8.
     pub(crate) bot_ship_types: Vec<u8>,
     pub(crate) tick_rate_hz: u16,
@@ -207,10 +229,17 @@ impl Default for ServerConfig {
             listen_addr_source: BindSource::Default,
             default_zone: DEFAULT_SERVER_ZONE.to_string(),
             zone_bundle_root: None,
+            news_dir: None,
+            remote_zones: Vec::new(),
             allow_zone_overrides: false,
+            allow_zone_switching: true,
             max_players: DEFAULT_MAX_PLAYERS,
             bot_count: DEFAULT_BOT_COUNT,
             maxed_spawn_loadout: true,
+            bots_off_record: false,
+            bots_earn_no_points: false,
+            bot_kills_earn_no_points: false,
+            friendly_bomb_blasts: false,
             bot_ship_types: vec![0],
             tick_rate_hz: DEFAULT_TICK_RATE_HZ,
             log_level: ServerLogLevel::default(),
@@ -286,10 +315,32 @@ impl ServerConfig {
                     config.zone_bundle_root =
                         normalize_optional_path(next_arg_value(&mut args, "--zone-root")?)
                 }
+                "--news-dir" => {
+                    config.news_dir =
+                        normalize_optional_path(next_arg_value(&mut args, "--news-dir")?)
+                }
                 "--allow-zone-overrides" => config.allow_zone_overrides = true,
+                "--allow-zone-switching" => config.allow_zone_switching = true,
+                "--no-zone-switching" => config.allow_zone_switching = false,
                 "--max-players" => {
                     config.max_players =
                         parse_positive_usize(&next_arg_value(&mut args, "--max-players")?)?
+                }
+                "--bot-kills-earn-no-points" => {
+                    config.bot_kills_earn_no_points =
+                        parse_env_bool(&next_arg_value(&mut args, "--bot-kills-earn-no-points")?)?;
+                }
+                "--friendly-bomb-blasts" => {
+                    config.friendly_bomb_blasts =
+                        parse_env_bool(&next_arg_value(&mut args, "--friendly-bomb-blasts")?)?;
+                }
+                "--bots-earn-no-points" => {
+                    config.bots_earn_no_points =
+                        parse_env_bool(&next_arg_value(&mut args, "--bots-earn-no-points")?)?;
+                }
+                "--bots-off-record" => {
+                    config.bots_off_record =
+                        parse_env_bool(&next_arg_value(&mut args, "--bots-off-record")?)?;
                 }
                 "--maxed-spawn-loadout" => {
                     config.maxed_spawn_loadout =
@@ -447,6 +498,17 @@ impl ServerConfig {
             if line.is_empty() {
                 continue;
             }
+            if line.starts_with("[[") && line.ends_with("]]") {
+                section = line[2..line.len() - 2].trim().to_ascii_lowercase();
+                if section != "remote_zone" {
+                    return Err(format!(
+                        "{source}:{line_number}: unsupported config table [[{section}]]"
+                    ));
+                }
+                self.remote_zones
+                    .push(crate::remote_zones::RemoteZone::default());
+                continue;
+            }
             if line.starts_with('[') && line.ends_with(']') {
                 section = line[1..line.len() - 1].trim().to_ascii_lowercase();
                 if section != "server" {
@@ -456,15 +518,21 @@ impl ServerConfig {
                 }
                 continue;
             }
-            if !section.is_empty() && section != "server" {
-                continue;
-            }
 
             let Some((key, value)) = line.split_once('=') else {
                 return Err(format!("{source}:{line_number}: expected key = value"));
             };
             let key = key.trim().replace('-', "_").to_ascii_lowercase();
             let value = value.trim();
+            if section == "remote_zone" {
+                let zone = self
+                    .remote_zones
+                    .last_mut()
+                    .expect("a [[remote_zone]] header pushed this entry");
+                zone.set(&key, parse_toml_string(value, source, line_number)?)
+                    .map_err(|err| format!("{source}:{line_number}: {err}"))?;
+                continue;
+            }
             match key.as_str() {
                 "quality_max_rtt_ms"
                 | "quality_max_loss_per_mille"
@@ -484,12 +552,31 @@ impl ServerConfig {
                     self.zone_bundle_root =
                         normalize_optional_path(parse_toml_string(value, source, line_number)?)
                 }
+                "news_dir" => {
+                    self.news_dir =
+                        normalize_optional_path(parse_toml_string(value, source, line_number)?)
+                }
+                "allow_zone_switching" => {
+                    self.allow_zone_switching = parse_toml_bool(value, source, line_number)?
+                }
                 "allow_zone_overrides" => {
                     self.allow_zone_overrides = parse_toml_bool(value, source, line_number)?
                 }
                 "max_players" => {
                     self.max_players =
                         parse_positive_usize(&parse_toml_integer(value, source, line_number)?)?
+                }
+                "bot_kills_earn_no_points" => {
+                    self.bot_kills_earn_no_points = parse_toml_bool(value, source, line_number)?;
+                }
+                "friendly_bomb_blasts" => {
+                    self.friendly_bomb_blasts = parse_toml_bool(value, source, line_number)?;
+                }
+                "bots_earn_no_points" => {
+                    self.bots_earn_no_points = parse_toml_bool(value, source, line_number)?;
+                }
+                "bots_off_record" => {
+                    self.bots_off_record = parse_toml_bool(value, source, line_number)?;
                 }
                 "maxed_spawn_loadout" => {
                     self.maxed_spawn_loadout = parse_toml_bool(value, source, line_number)?;
@@ -676,11 +763,29 @@ impl ServerConfig {
         if let Ok(value) = env::var("ZUBSPACE_SERVER_ZONE_ROOT") {
             self.zone_bundle_root = normalize_optional_path(value);
         }
+        if let Ok(value) = env::var("ZUBSPACE_SERVER_NEWS_DIR") {
+            self.news_dir = normalize_optional_path(value);
+        }
+        if let Ok(value) = env::var("ZUBSPACE_SERVER_ALLOW_ZONE_SWITCHING") {
+            self.allow_zone_switching = parse_env_bool(&value)?;
+        }
         if let Ok(value) = env::var("ZUBSPACE_SERVER_ALLOW_ZONE_OVERRIDES") {
             self.allow_zone_overrides = parse_env_bool(&value)?;
         }
         if let Ok(value) = env::var("ZUBSPACE_SERVER_MAX_PLAYERS") {
             self.max_players = parse_positive_usize(&value)?;
+        }
+        if let Ok(value) = env::var("ZUBSPACE_SERVER_BOT_KILLS_EARN_NO_POINTS") {
+            self.bot_kills_earn_no_points = parse_env_bool(&value)?;
+        }
+        if let Ok(value) = env::var("ZUBSPACE_SERVER_FRIENDLY_BOMB_BLASTS") {
+            self.friendly_bomb_blasts = parse_env_bool(&value)?;
+        }
+        if let Ok(value) = env::var("ZUBSPACE_SERVER_BOTS_EARN_NO_POINTS") {
+            self.bots_earn_no_points = parse_env_bool(&value)?;
+        }
+        if let Ok(value) = env::var("ZUBSPACE_SERVER_BOTS_OFF_RECORD") {
+            self.bots_off_record = parse_env_bool(&value)?;
         }
         if let Ok(value) = env::var("ZUBSPACE_SERVER_MAXED_SPAWN_LOADOUT") {
             self.maxed_spawn_loadout = parse_env_bool(&value)?;
@@ -814,6 +919,7 @@ impl ServerConfig {
 
     pub(crate) fn validate(&self) -> Result<(), String> {
         self.connection_quality.validate()?;
+        crate::remote_zones::validate_remote_zones(&self.remote_zones)?;
         if self.listen_addr.trim().is_empty() {
             return Err("server bind address cannot be empty".to_string());
         }
@@ -953,11 +1059,22 @@ impl ServerConfig {
     /// Validate the selected zone against the exact, descriptor-stable catalog
     /// that will be installed in server state. Catalog construction is kept out
     /// of argument parsing so disk bundles are never scanned twice.
+    /// True when `zone_id` is declared as hosted by another instance.
+    pub(crate) fn is_remote_zone(&self, zone_id: &str) -> bool {
+        self.remote_zones.iter().any(|zone| zone.id == zone_id)
+    }
+
     pub(crate) fn validate_zone_ids<'a>(
         &self,
         zone_ids: impl IntoIterator<Item = &'a str>,
     ) -> Result<(), String> {
         let configured_zones = zone_ids.into_iter().map(str::to_string).collect::<Vec<_>>();
+        if self.is_remote_zone(&self.default_zone) {
+            return Err(format!(
+                "server zone {:?} is declared as a remote_zone; a server cannot host a zone it links elsewhere",
+                self.default_zone
+            ));
+        }
         if configured_zones
             .iter()
             .any(|zone| zone == &self.default_zone)
@@ -1383,7 +1500,7 @@ fn parse_loss_probability(value: &str) -> Result<u32, String> {
 }
 
 fn server_usage() -> String {
-    "usage: zubspace_server [bind] [--config PATH] [--bind ADDR] [--zone ID] [--zone-root DIR] [--allow-zone-overrides] [--max-players N] [--bot-count N] [--bot-ship-types CSV_1_TO_8] [--maxed-spawn-loadout true|false] [--tick-rate HZ] [--log-level error|warn|info|debug|trace|off] [--log-filter TARGET=LEVEL,...] [--log-file PATH] [--log-format text|json] [--metrics-listen IP:PORT] [--sim-observe] [--observer-network-profile auto|clean-lan|supported-mild-wan|supported-slow-wan|recovery-stress] [--qa-trace-upload] [--client-debug-trace] [--movement-snapback|--no-movement-snapback] [--tx-loss-pct PCT] [--tx-loss-seed N] [--rtc-udp-bind-ip IPV4] [--rtc-udp-path-mtu BYTES] [--rtc-udp-port-range MIN-MAX|ephemeral] [--rtc-external-ips CSV (unsupported)] [--rtc-ice-urls CSV] [--rtc-ice-username USER] [--rtc-ice-credential SECRET] [--rtc-ice-policy all|relay] [--signaling-allowed-origins CSV] [--signaling-auth-token SECRET] [--signaling-require-https] [--signaling-trust-proxy-headers] [--signaling-offer-rate N] [--signaling-max-offer-bytes N]".to_string()
+    "usage: zubspace_server [bind] [--config PATH] [--bind ADDR] [--zone ID] [--zone-root DIR] [--news-dir DIR] [--allow-zone-overrides] [--allow-zone-switching|--no-zone-switching] [--max-players N] [--bot-count N] [--bot-ship-types CSV_1_TO_8] [--maxed-spawn-loadout true|false] [--bots-off-record true|false] [--bots-earn-no-points true|false] [--bot-kills-earn-no-points true|false] [--friendly-bomb-blasts true|false] [--tick-rate HZ] [--log-level error|warn|info|debug|trace|off] [--log-filter TARGET=LEVEL,...] [--log-file PATH] [--log-format text|json] [--metrics-listen IP:PORT] [--sim-observe] [--observer-network-profile auto|clean-lan|supported-mild-wan|supported-slow-wan|recovery-stress] [--qa-trace-upload] [--client-debug-trace] [--movement-snapback|--no-movement-snapback] [--tx-loss-pct PCT] [--tx-loss-seed N] [--rtc-udp-bind-ip IPV4] [--rtc-udp-path-mtu BYTES] [--rtc-udp-port-range MIN-MAX|ephemeral] [--rtc-external-ips CSV (unsupported)] [--rtc-ice-urls CSV] [--rtc-ice-username USER] [--rtc-ice-credential SECRET] [--rtc-ice-policy all|relay] [--signaling-allowed-origins CSV] [--signaling-auth-token SECRET] [--signaling-require-https] [--signaling-trust-proxy-headers] [--signaling-offer-rate N] [--signaling-max-offer-bytes N]".to_string()
 }
 
 fn normalize_optional_log_file(value: String) -> Option<String> {
@@ -1648,6 +1765,166 @@ mod connection_quality_config_tests {
                     .and_then(|_| invalid.validate())
                     .is_err(),
                 "accepted invalid {setting}"
+            );
+        }
+    }
+
+    #[test]
+    fn remote_zone_tables_declare_zones_other_instances_host() {
+        let mut config = ServerConfig::default();
+        config
+            .apply_toml_like_config(
+                r#"[server]
+zone = "chaos-zone"
+
+[[remote_zone]]
+id = "17th-parallel"
+display_name = "17th Parallel"
+url = "https://17th.example.com/#play"  # fragments survive comment stripping
+server_url = "https://17th-server.example.com/"
+
+[[remote_zone]]
+id = "near-zone"
+display_name = "Near Zone"
+url = "http://127.0.0.1:7200/"
+"#,
+                "remote-test",
+            )
+            .unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.remote_zones.len(), 2);
+        assert_eq!(config.remote_zones[0].url, "https://17th.example.com/#play");
+        assert_eq!(
+            config.remote_zones[0].server_url.as_deref(),
+            Some("https://17th-server.example.com")
+        );
+        assert_eq!(config.remote_zones[1].server_url, None);
+        assert!(config.is_remote_zone("near-zone"));
+        assert!(!config.is_remote_zone("chaos-zone"));
+        config.validate_zone_ids(["chaos-zone"]).unwrap();
+
+        let mut hosting_remote = config.clone();
+        hosting_remote.default_zone = "near-zone".into();
+        assert!(
+            hosting_remote
+                .validate_zone_ids(["chaos-zone", "near-zone"])
+                .unwrap_err()
+                .contains("remote_zone")
+        );
+
+        for bad in [
+            "[[remote_zone]]\nid = \"x\"\ncolor = \"blue\"\n",
+            "[[mirror]]\n",
+        ] {
+            assert!(
+                ServerConfig::default()
+                    .apply_toml_like_config(bad, "remote-test")
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        let mut incomplete = ServerConfig::default();
+        incomplete
+            .apply_toml_like_config("[[remote_zone]]\nid = \"lonely\"\n", "remote-test")
+            .unwrap();
+        assert!(incomplete.validate().is_err());
+    }
+
+    #[test]
+    fn local_instance_configs_link_each_other() {
+        let load = |source: &str, text: &str| {
+            let mut config = ServerConfig::default();
+            config.apply_toml_like_config(text, source).unwrap();
+            config.validate().unwrap();
+            config
+        };
+        let instances = [
+            load(
+                "config/zubspace_server.toml",
+                include_str!("../../../config/zubspace_server.toml"),
+            ),
+            load(
+                "config/zubspace_server.17th-parallel.toml",
+                include_str!("../../../config/zubspace_server.17th-parallel.toml"),
+            ),
+            load(
+                "config/zubspace_server.extreme.toml",
+                include_str!("../../../config/zubspace_server.extreme.toml"),
+            ),
+        ];
+        assert_eq!(
+            instances
+                .iter()
+                .map(|config| config.default_zone.as_str())
+                .collect::<Vec<_>>(),
+            ["chaos-zone", "17th-parallel", "extreme"]
+        );
+        for (index, from) in instances.iter().enumerate() {
+            assert!(
+                from.allow_zone_switching,
+                "switching stays on unless disabled"
+            );
+            for to in instances.iter().skip(index + 1) {
+                assert_ne!(from.listen_addr, to.listen_addr);
+                assert_ne!(from.log_file, to.log_file);
+            }
+            // Each links every other instance's zone at that instance's
+            // ports (`make start` serves the client 2001 below the server).
+            for to in instances
+                .iter()
+                .filter(|to| to.default_zone != from.default_zone)
+            {
+                let link = from
+                    .remote_zones
+                    .iter()
+                    .find(|zone| zone.id == to.default_zone)
+                    .expect("each local instance links the others");
+                let server_port: u16 = to.listen_addr.rsplit(':').next().unwrap().parse().unwrap();
+                assert_eq!(
+                    link.server_url.as_deref(),
+                    Some(format!("http://127.0.0.1:{server_port}").as_str())
+                );
+                assert_eq!(
+                    link.url,
+                    format!("http://127.0.0.1:{}/", server_port - 2001)
+                );
+            }
+        }
+    }
+
+    // Production links the hosted 17th Parallel; local development keeps its
+    // localhost instances. The two never share a config file.
+    #[test]
+    fn production_links_hosted_zones_while_local_configs_stay_on_localhost() {
+        let mut production = ServerConfig::default();
+        production
+            .apply_toml_like_config(
+                include_str!("../../../deploy/prod/zubspace_server.toml"),
+                "deploy/prod",
+            )
+            .unwrap();
+        // Full validation checks the production host's own IP; only the
+        // remote-zone declarations matter here.
+        crate::remote_zones::validate_remote_zones(&production.remote_zones).unwrap();
+        let hosted = production
+            .remote_zones
+            .iter()
+            .find(|zone| zone.id == "17th-parallel")
+            .expect("production links 17th Parallel");
+        assert_eq!(hosted.url, "https://17th.halo43.com/");
+
+        let mut local = ServerConfig::default();
+        local
+            .apply_toml_like_config(
+                include_str!("../../../config/zubspace_server.toml"),
+                "config/zubspace_server.toml",
+            )
+            .unwrap();
+        for zone in &local.remote_zones {
+            assert!(
+                zone.url.starts_with("http://127.0.0.1:"),
+                "local development links only local instances: {}",
+                zone.url
             );
         }
     }

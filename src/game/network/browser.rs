@@ -452,6 +452,7 @@ impl Game {
                 self.browser_network = Some(browser);
                 return;
             }
+            self.send_zone_news_request_if_due(&mut browser);
 
             let timed_out_kind = self.client_authority.view().transition_kind;
             let initial_join_disposition = self
@@ -923,6 +924,16 @@ impl Game {
                         } else {
                             2
                         })?;
+                    } else if packet.reason == "ZUBSPACE_ARENA_BUSY" {
+                        // Another zone has players; return to the menu with an
+                        // explanation instead of a generic connection failure.
+                        request_browser_join_retry(7)?;
+                    } else if packet.reason == "ZUBSPACE_ARENA_REMOTE" {
+                        // Another instance hosts this zone; the menu links there.
+                        request_browser_join_retry(8)?;
+                    } else if packet.reason == "ZUBSPACE_ARENA_LOCKED" {
+                        // Zone switching is disabled; this instance plays its zone only.
+                        request_browser_join_retry(9)?;
                     } else if packet.reason == "ZUBSPACE_ID_IN_USE" {
                         browser
                             .identity_login_retry

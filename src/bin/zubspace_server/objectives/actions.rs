@@ -895,6 +895,35 @@ pub(crate) fn step_server_bot_objectives(state: &mut ServerState, tick: u32) -> 
 
         let carried = state.objectives.carried_powerball_ids(player.runtime);
         if let Some(ball_id) = carried.first().copied() {
+            // In team soccer a bot carries the ball toward the goal its team
+            // scores in and shoots once the throw would go in (SoccerThrowTime
+            // still throws it if the bot never gets there). Elsewhere it
+            // throws at once. The throw adds the ship's velocity to its
+            // heading, as `fire_powerball` does.
+            let throw_speed = match &state.objectives.profile().powerballs {
+                crate::objectives::ServerPowerballProfile::Enabled(profile) => {
+                    f32::from(profile.policy.throw_speed[usize::from(player.ship).min(7)]) / 10.0
+                }
+                _ => 0.0,
+            };
+            let (heading_x, heading_y) =
+                crate::continuum_position::canonical_discrete_heading_components(
+                    player.exact_orientation,
+                );
+            let door_seeds = state.server_door_seeds(tick);
+            let shoot = crate::team_play::bot_should_shoot_ball(
+                state,
+                player.frequency,
+                (player.exact_position_x, player.exact_position_y),
+                (
+                    player.exact_velocity_x + heading_x * throw_speed,
+                    player.exact_velocity_y + heading_y * throw_speed,
+                ),
+                &door_seeds,
+            );
+            if !shoot {
+                continue;
+            }
             if let Some(ball) = state.objectives.powerball(ball_id) {
                 let mut staged = state.objectives.clone();
                 if let Ok(released) = fire_powerball(
@@ -1012,6 +1041,15 @@ pub(crate) fn player_lifecycle_packets_for_context_with_tiles(
     )
 }
 
+/// A goal a bot scores still counts for its team, but pays nobody: no
+/// "Reward" message and no points for the team's players, humans included.
+pub(crate) fn withhold_goal_points(mutation: &mut ObjectiveMutation) {
+    mutation.awards.clear();
+    for (_, reward) in &mut mutation.score_events {
+        *reward = 0;
+    }
+}
+
 fn player_lifecycle_packets_for_context_impl(
     state: &mut ServerState,
     player: ObjectivePlayer,
@@ -1031,6 +1069,7 @@ fn player_lifecycle_packets_for_context_impl(
     };
     let participants = objective_participants(state);
     let mut staged = state.objectives.clone();
+    let scorer_is_bot = state.bot(player_id).is_some();
     let lifecycle = apply_player_objective_lifecycle(
         &mut staged,
         player,
@@ -1040,7 +1079,15 @@ fn player_lifecycle_packets_for_context_impl(
         flag_drop_tile,
         powerball_tile_is_occupied,
         powerball_tile_is_goal,
-    );
+    )
+    .map(|mut mutation| {
+        // The only points a lifecycle step pays are for a carrier dying in a
+        // goal (`DeathScoresGoal`).
+        if scorer_is_bot {
+            withhold_goal_points(&mut mutation);
+        }
+        mutation
+    });
     match lifecycle.and_then(|mut mutation| {
         let win = evaluate_flag_win(&mut staged, &participants, tick)?;
         merge_flag_win(&mut mutation, win);
@@ -1136,6 +1183,9 @@ pub(crate) fn mutation_packets(
             client.player.flag_points = adjusted.clamp(0, i128::from(u32::MAX)) as u32;
             packets.push(crate::roster::score_update(&client.player));
             crate::identity::persist_stats_for_client(state, player_id);
+        } else if state.config.bots_earn_no_points {
+            // Turf payouts and soccer rewards pass bots by.
+            continue;
         } else if let Some(bot) = state.bot_mut(player_id) {
             let adjusted = i128::from(bot.player.flag_points) + i128::from(points);
             bot.player.flag_points = adjusted.clamp(0, i128::from(u32::MAX)) as u32;
@@ -1183,6 +1233,7 @@ pub(crate) fn mutation_packets(
             tick,
             action_id,
             ObjectiveStateUpdate::OUTCOME_APPLIED,
+            powerball_carrier_position(state, ball),
         ));
     }
     for &(frequency, score) in &mutation.score_events {
@@ -1250,6 +1301,7 @@ pub(crate) fn objective_state_replay_packets(state: &ServerState, tick: u32) -> 
             tick,
             0,
             ObjectiveStateUpdate::OUTCOME_REPLAY,
+            powerball_carrier_position(state, &ball),
         )
     }));
     if state.objectives.profile().powerballs.count() > 0 {
@@ -1316,10 +1368,74 @@ fn current_state_packet_for_registry(
                     tick,
                     request.action_id,
                     ObjectiveStateUpdate::OUTCOME_REJECTED,
+                    None,
                 )
             })
         }
     }
+}
+
+/// Where the ship carrying `ball` is, in pixels; `None` for a ball nobody
+/// carries or a carrier with no known position yet.
+fn powerball_carrier_position(state: &ServerState, ball: &PowerballSnapshot) -> Option<(u16, u16)> {
+    let PowerballState::Carried { carrier } = ball.state else {
+        return None;
+    };
+    let id = carrier.player_id();
+    if let Some(client) = state.clients.get(&id) {
+        return client
+            .last_position
+            .as_deref()
+            .and_then(crate::arena::large_position_coordinates);
+    }
+    state.bot(id).map(|bot| {
+        (
+            bot.x.clamp(0.0, f32::from(u16::MAX)) as u16,
+            bot.y.clamp(0.0, f32::from(u16::MAX)) as u16,
+        )
+    })
+}
+
+/// About once a second, the state of every carried ball again with its
+/// carrier's current position. Clients get no positions for ships beyond
+/// their area of interest, so without this a ball carried far away has
+/// nowhere to be drawn on the radar or the full map.
+pub(crate) fn carried_powerball_refresh_packets(state: &ServerState, tick: u32) -> Vec<Vec<u8>> {
+    // Server ticks are hundredths of a second and a 60 Hz frame advances
+    // them by one or two, so this matches once (rarely twice) a second.
+    if tick % 100 >= 2 {
+        return Vec::new();
+    }
+    state
+        .objectives
+        .replay()
+        .powerballs
+        .into_iter()
+        .filter_map(|ball| {
+            let PowerballState::Carried { carrier } = ball.state else {
+                return None;
+            };
+            let position = powerball_carrier_position(state, &ball)?;
+            let frequency = state
+                .clients
+                .get(&carrier.player_id())
+                .map(|client| client.player.frequency)
+                .or_else(|| {
+                    state
+                        .bot(carrier.player_id())
+                        .map(|bot| bot.player.frequency)
+                })?;
+            Some(powerball_state_packet(
+                ball,
+                Some((carrier.player_id(), frequency)),
+                None,
+                tick,
+                0,
+                ObjectiveStateUpdate::OUTCOME_REPLAY,
+                Some(position),
+            ))
+        })
+        .collect()
 }
 
 fn powerball_snapshot_with_current_motion(
@@ -1503,5 +1619,63 @@ mod bot_tests {
             state.objectives.flag(0).map(|flag| flag.state),
             Some(super::super::FlagState::Waiting { .. })
         ));
+    }
+}
+
+#[cfg(test)]
+mod bot_award_tests {
+    use super::super::engine::{ObjectiveAward, ObjectiveMutation};
+    use super::mutation_packets;
+    use crate::state::ServerState;
+
+    fn award_to_first_bot(bots_earn_no_points: bool) -> u32 {
+        let mut state = ServerState {
+            config: crate::config::ServerConfig {
+                bot_count: 1,
+                bots_earn_no_points,
+                ..crate::config::ServerConfig::default()
+            },
+            ..ServerState::default()
+        };
+        state.initialize_configured_bots();
+        let bot_id = state.bots[0].player.id;
+        let mutation = ObjectiveMutation {
+            awards: vec![ObjectiveAward {
+                player_id: bot_id,
+                points: 240,
+            }],
+            ..ObjectiveMutation::default()
+        };
+        let _ = mutation_packets(&mut state, &mutation, 0, 1);
+        state.bots[0].player.flag_points
+    }
+
+    #[test]
+    fn turf_and_soccer_awards_pass_bots_by_only_when_set() {
+        assert_eq!(award_to_first_bot(false), 240);
+        assert_eq!(award_to_first_bot(true), 0);
+    }
+
+    #[test]
+    fn a_bot_goal_counts_but_pays_nobody() {
+        let mut mutation = ObjectiveMutation {
+            awards: vec![
+                ObjectiveAward {
+                    player_id: 3,
+                    points: 5_000,
+                },
+                ObjectiveAward {
+                    player_id: 4,
+                    points: 5_000,
+                },
+            ],
+            score_events: vec![(1, 5_000)],
+            powerball_scores: vec![(1, 2)],
+            ..ObjectiveMutation::default()
+        };
+        super::withhold_goal_points(&mut mutation);
+        assert!(mutation.awards.is_empty());
+        assert_eq!(mutation.score_events, [(1, 0)]);
+        assert_eq!(mutation.powerball_scores, [(1, 2)], "the goal still counts");
     }
 }

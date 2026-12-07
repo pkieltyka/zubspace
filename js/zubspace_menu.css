@@ -28,6 +28,9 @@
 .menu-bottom { position: static; width: 100%; gap: 20px; flex-wrap: wrap; }
 .menu-bottom kbd { color: #b7b7b7; font: inherit; letter-spacing: .06em; }
 #loading-panel { width: min(400px, calc(100vw - 48px)); margin: 48px 0; text-align: center; }
+/* The SubSpace/Continuum logo stands beside the ZUBSPACE lettering, as tall
+   as its seven lines, so it scales with every size the lettering takes. */
+#continuum-logo { float: left; width: auto; height: 7.56em; margin-right: 2.6em; }
 #loading-title { margin: 0 0 24px; width: min(680px, calc(100vw - 32px)); margin-left: 50%; transform: translateX(-50%); }
 .ascii-logo { display: block; width: max-content; margin: auto; text-align: left; white-space: pre; font: normal clamp(7px, 2.1vw, 14px)/1.08 "Courier New", monospace; letter-spacing: 0; color: #eee; text-shadow: 0 0 24px #ffffff18; }
 .menu-tagline { margin: 0 0 47px; font: 10px/1.5 ui-monospace, Consolas, monospace; color: #858585; letter-spacing: .3em; text-transform: uppercase; }
@@ -36,6 +39,9 @@
 #player-name-form { display: none; grid-template-columns: 1fr; gap: 12px; margin: 0; text-align: left; }
 #player-name-form.visible { display: grid; }
 .pilot-label { margin-left: 1px; color: #aaa; font: 10px/1.5 ui-monospace, Consolas, monospace; text-transform: uppercase; letter-spacing: .19em; }
+.player-name-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+#player-name-random { height: 54px; padding: 0 16px; border: 1px solid #ffffff30; border-radius: 0; background: #0a0a0ad9; color: #ccc; font: 11px ui-monospace, Consolas, monospace; text-transform: uppercase; letter-spacing: .14em; cursor: pointer; transition: border-color 150ms, color 150ms; }
+#player-name-random:hover, #player-name-random:focus-visible { border-color: #d2d2d2; color: #fff; outline: none; }
 #player-name-input { box-sizing: border-box; border-radius: 0; outline: none; width: 100%; height: 54px; padding: 0 18px; border: 1px solid #ffffff30; background: #0a0a0ad9; border-radius: 0; color: #fff; font: 15px ui-monospace, Consolas, monospace; transition: border-color 150ms, background 150ms; }
 #player-name-input::placeholder { color: #595959; }
 #player-name-input:focus { border-color: #d2d2d2; background: #111; box-shadow: 0 0 0 1px #ffffff14; }
@@ -44,6 +50,15 @@
 #player-name-submit:not(:disabled):hover { background: #fff; transform: translateY(-1px); }
 #player-name-submit:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
 #player-name-submit:disabled { background: #9c9c9c; color: #333; border-color: #9c9c9c; cursor: not-allowed; opacity: .7; }
+#zone-selector { display: grid; gap: 8px; min-width: 0; }
+#zone-selector[hidden], #zone-selector-hint[hidden] { display: none; }
+#zone-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.zone-link { padding: 9px 14px; border: 1px solid #ffffff30; background: #0a0a0ad9; color: #ccc; font: 13px ui-monospace, Consolas, monospace; text-decoration: none; transition: border-color 150ms, color 150ms; }
+.zone-link:hover, .zone-link:focus-visible { border-color: #d2d2d2; color: #fff; outline: none; }
+.zone-link[aria-current="true"] { border-color: #f0f0f0; background: #f0f0f0; color: #000; }
+.zone-link-remote { color: #9ec3e6; }
+.zone-link-down, .zone-link-down:hover { border-color: #ffffff14; background: #0a0a0a80; color: #555; cursor: not-allowed; user-select: none; }
+#zone-selector-hint { margin: 0; color: #c9b46a; font: 11px/1.5 ui-monospace, Consolas, monospace; }
 #ship-selector { position: relative; min-width: 0; margin: 6px 0 0; padding: 0; border: 0; }
 #ship-selector legend { padding: 0; margin-bottom: 10px; }
 #ship-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
@@ -98,12 +113,12 @@
 #controls-open:hover, #controls-open:focus-visible, #controls-open:active { background: #ffffff0b; border-color: #ffffff20; }
 #controls-open:hover .controls-launch-icon, #controls-open:focus-visible .controls-launch-icon, #controls-open:active .controls-launch-icon { color: #fff; border-color: #aaa; }
 #controls-open:focus-visible, #controls-close:focus-visible, .keyboard-scroll:focus-visible { outline: 1px solid #fff; outline-offset: 4px; }
-#controls-dialog, #credits-dialog { box-sizing: border-box; width: min(1120px, calc(100vw - 32px)); max-height: calc(100dvh - 40px); padding: 30px; border: 1px solid #ffffff45; background: #090909; color: #ddd; font: 12px/1.6 ui-monospace, Consolas, monospace; box-shadow: 0 24px 100px #000; }
+#controls-dialog, #credits-dialog, #news-panel { box-sizing: border-box; width: min(1120px, calc(100vw - 32px)); max-height: calc(100dvh - 40px); padding: 30px; border: 1px solid #ffffff45; background: #090909; color: #ddd; font: 12px/1.6 ui-monospace, Consolas, monospace; box-shadow: 0 24px 100px #000; }
 #controls-dialog::backdrop, #credits-dialog::backdrop { background: #000c; }
 .controls-header { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
 .controls-eyebrow { color: #777; font-size: 9px; letter-spacing: .18em; margin: 0 0 8px; }
-#controls-title, #credits-title { margin: 0; color: #fff; font-size: 22px; font-weight: 400; letter-spacing: .1em; text-transform: uppercase; }
-#controls-close, #credits-close { align-self: flex-start; padding: 8px; border: 0; background: transparent; color: #bbb; font: inherit; cursor: pointer; white-space: nowrap; }
+#controls-title, #credits-title, #news-title { margin: 0; color: #fff; font-size: 22px; font-weight: 400; letter-spacing: .1em; text-transform: uppercase; }
+#controls-close, #credits-close, #news-close { align-self: flex-start; padding: 8px; border: 0; background: transparent; color: #bbb; font: inherit; cursor: pointer; white-space: nowrap; }
 #credits-dialog { width: min(560px, calc(100vw - 32px)); }
 .credits-section { margin-top: 28px; padding-top: 22px; border-top: 1px solid #ffffff20; }
 .credits-section h3 { color: #eee; font-size: 12px; font-weight: 500; letter-spacing: .12em; text-transform: uppercase; margin: 0 0 12px; }
@@ -117,6 +132,14 @@
 #credits-open:focus-visible, #credits-close:focus-visible, .credits-source:focus-visible { outline: 1px solid #fff; outline-offset: 4px; }
 #credits-close { min-width: 44px; min-height: 44px; }
 @media (max-width: 600px) { #credits-dialog { padding: 20px; } }
+#news-panel { position: fixed; z-index: 40; top: 24px; left: 50%; transform: translateX(-50%); width: min(720px, calc(100vw - 32px)); max-height: min(70dvh, calc(100dvh - 48px)); padding: 24px 30px; display: flex; flex-direction: column; background: #090909f2; }
+#news-panel[hidden] { display: none; }
+#news-text { flex: 1 1 auto; min-height: 0; overflow: auto; margin: 24px 0 0; padding-top: 20px; border-top: 1px solid #ffffff20; color: #ccc; font: 13px/1.7 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#news-text:focus-visible, #news-close:focus-visible { outline: 1px solid #fff; outline-offset: 4px; }
+#news-close { min-width: 44px; min-height: 44px; }
+.news-hint { margin: 16px 0 0; color: #777; font-size: 11px; }
+.news-hint kbd { color: #bbb; font: inherit; }
+@media (max-width: 600px) { #news-panel { padding: 20px; } }
 #controls-description { color: #999; margin: 16px 0 28px; }
 .keyboard-scroll { overflow-x: auto; padding: 2px 2px 16px; }
 .flight-keyboard { display: flex; align-items: flex-end; gap: 22px; min-width: 940px; }
@@ -251,3 +274,18 @@
 @media (max-height: 560px), (max-width: 800px) { #controls-dialog { --controls-scale: .5; } }
 @media (max-height: 440px), (max-width: 600px) { #controls-dialog { --controls-scale: .38; } }
 @media (max-height: 340px), (max-width: 420px) { #controls-dialog { --controls-scale: .28; } }
+
+/* Keys the keyboard diagram has no room for, grouped under the diagram. */
+.more-shortcuts { margin: 20px 0 0; border-top: 1px solid #ffffff25; padding-top: 16px; }
+.more-shortcuts h3 { margin: 0 0 12px; color: #aaa; font-size: 11px; font-weight: normal; letter-spacing: .18em; text-transform: uppercase; }
+.shortcut-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px 28px; }
+.shortcut-groups h4 { margin: 0 0 6px; color: #f1da88; font-size: 12px; font-weight: normal; letter-spacing: .1em; text-transform: uppercase; }
+.shortcut-groups dl { margin: 0; }
+.shortcut-groups dl > div { display: grid; grid-template-columns: minmax(110px, 42%) 1fr; gap: 12px; padding: 3px 0; border-bottom: 1px solid #ffffff0d; }
+.shortcut-groups dt { color: #ddd; }
+.shortcut-groups p { margin: 0 0 6px; color: #aaa; }
+.shortcut-groups code { color: #eee; font: 12px/1.5 ui-monospace, Consolas, monospace; }
+.shortcut-groups dd { margin: 0; color: #aaa; }
+.shortcut-groups kbd { display: inline-block; min-width: 1.4em; padding: 0 4px; border: 1px solid #ffffff40; border-bottom-width: 2px; border-radius: 3px; background: #161616; color: #eee; font: 12px/1.5 ui-monospace, Consolas, monospace; text-align: center; }
+/* A chord: the outer kbd only groups the keys. */
+.shortcut-groups kbd:has(kbd) { min-width: 0; padding: 0; border: 0; background: none; }

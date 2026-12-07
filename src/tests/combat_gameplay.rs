@@ -500,6 +500,20 @@ fn bomb_recoil_applies_before_bomb_velocity_is_sampled() {
 }
 
 #[test]
+fn negative_bomb_thrust_pushes_the_ship_forward() {
+    // A Lancaster with BombThrust=-1500 (-150 px/s) facing up gains forward speed.
+    assert_eq!(
+        bomb_recoil_velocity(vec2(0.0, 0.0), vec2(0.0, -1.0), -150.0),
+        vec2(0.0, -150.0)
+    );
+    // The settings packet carries it as a signed 16-bit value.
+    let mut ship = vec![0_u8; crate::settings::CONTINUUM_SHIP_SETTINGS_SIZE];
+    ship[72..74].copy_from_slice(&(-1500_i16).to_le_bytes());
+    let parsed = crate::settings::ContinuumShipSettings::parse_at(&ship, 0).unwrap();
+    assert_eq!(parsed.bomb_thrust, -1500);
+}
+
+#[test]
 fn active_mine_limit_uses_ship_and_team_caps() {
     assert_eq!(mine_limit(8, 4), 4);
     assert_eq!(mine_limit(4, 8), 4);

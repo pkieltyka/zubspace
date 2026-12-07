@@ -23,24 +23,19 @@ impl Game {
             self.carrying_flag,
             self.powerball.carried,
         );
-        self.draw_camera_relative_ship_label_text(
-            vec2(0.0, -34.0),
-            &label,
-            ship_label_team_color(),
-        );
-        if self
+        let leader = self
             .client_authority
             .view()
             .scope
             .player_id
-            .is_some_and(|id| self.arena_score_leader_id() == Some(id))
-        {
-            self.draw_camera_relative_leader_badge(vec2(0.0, -34.0), &label);
-        }
-        if let Some((energy, color)) = energy_label(self.visible_hud_energy(), self.ship.max_energy)
-        {
-            self.draw_camera_relative_ship_label(vec2(0.0, -48.0), &energy, color);
-        }
+            .is_some_and(|id| self.arena_score_leader_id() == Some(id));
+        self.draw_camera_relative_ship_name_and_energy(
+            Vec2::ZERO,
+            &label,
+            ship_label_team_color(),
+            super::NameMarks { leader, bot: false },
+            energy_label(self.visible_hud_energy(), self.ship.max_energy),
+        );
     }
 
     pub(in crate::game::render) fn draw_spectator_marker(&self) {

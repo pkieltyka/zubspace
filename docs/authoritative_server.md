@@ -596,8 +596,12 @@ A ship change (`0x18`) needs full energy, otherwise the server rejects it
 new `life_seq`. The client then sends a neutral baseline and waits for `0x75`,
 as after a respawn. The client abandons a transition after 15 s.
 
-Zubspace is free-for-all: every player and bot has its own frequency, equal to
-its player id, and frequency requests are rejected. A debug-only team mode
+Chaos and Extreme are free-for-all: every player and bot has its own
+frequency, equal to its player id, and frequency requests are rejected. A zone
+whose `arena.conf` sets `[Team] DesiredTeams` of 2 or more (17th Parallel)
+plays teams instead: joiners go to the smaller team, bots alternate, and a
+player may request any frequency below `DesiredTeams`
+([gameplay](gameplay.md#team-zones-17th-parallel)). A debug-only team mode
 (`ZUBSPACE_SERVER_TEST_TEAM_MODE`) keeps team rules for tests, such as prize
 sharing, turret attach and frequency changes. In that mode a frequency change
 is acknowledged with `0x74`, carrying an exact baseline that the client echoes
@@ -783,6 +787,13 @@ Flags and powerballs have a server engine (`objectives/`). It runs only when
 `enable_objectives` is set (`--enable-objectives` or
 `ZUBSPACE_SERVER_ENABLE_OBJECTIVES`) **and** the zone's `arena.conf` has an
 `[Objective]` section. Neither shipped zone (`chaos-zone`, `extreme`) has one.
+Soccer is the exception: a team zone with `[Soccer] BallCount` above 0 (17th
+Parallel) builds its ball profile from `[Soccer]` and the ships' soccer
+settings and runs it without the opt-in, as part of the zone's own rules.
+Turf flags and their payouts are separate from this engine
+(`team_play.rs`): the server claims a flag when an authoritative position
+overlaps it, broadcasts `0x13` and `0x22`, and pays `[Periodic]` and
+`[Territory]` with `0x23`.
 
 When enabled:
 

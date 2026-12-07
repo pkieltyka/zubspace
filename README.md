@@ -64,10 +64,11 @@ control. Two layouts work at the same time:
 | --- | --- |
 | `1` – `0` | Burst, Rocket, Decoy, Brick, Thor, Stealth, Cloak, X-Radar, Antiwarp, Portal |
 | `Shift` + `0` | Random warp |
-| Hold `Space` | Player list |
+| `Space` | Show or hide the player list (`PgUp`/`PgDn` page it, `Shift` + `PgUp`/`PgDn` resize it) |
 | Hold `Alt` | Full map |
 | `Enter` | Chat |
-| `Esc` | Menu: `1`–`8` change ship, `S` spectate, `Q` leave |
+| `Esc` or `` ` `` | Menu (`` ` `` keeps full screen): `1`–`8` change ship, `S` spectate, `Q` leave, `T` text status, `N` name position |
+| `F1` | Every keyboard shortcut, in an overlay over the game (`Esc` closes it) |
 
 The full list, including chat commands and spectating, is in
 [docs/gameplay.md](docs/gameplay.md).

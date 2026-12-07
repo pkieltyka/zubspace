@@ -111,6 +111,17 @@ fn server_config_parses_flags_and_rejects_unknown_zones() {
     .expect("the default correction can be disabled explicitly");
     assert!(!snapback_disabled.movement_snapback);
 
+    assert!(
+        ServerConfig::default().allow_zone_switching,
+        "an empty server still switches to a requested zone by default"
+    );
+    let locked = ServerConfig::from_env_args([
+        "zubspace_server".to_string(),
+        "--no-zone-switching".to_string(),
+    ])
+    .expect("zone switching can be disabled from the command line");
+    assert!(!locked.allow_zone_switching);
+
     let config = ServerConfig::from_env_args([
         "zubspace_server".to_string(),
         "--bind".to_string(),
@@ -880,6 +891,40 @@ fn local_playtest_config_enables_structured_operator_telemetry() {
     assert_eq!(config.tick_rate_hz, 60);
     assert!(!config.qa_trace_upload);
     assert!(config.client_debug_trace);
+}
+
+#[test]
+fn bots_off_record_is_off_by_default_and_on_for_the_17th_parallel_instance() {
+    assert!(!ServerConfig::default().bots_off_record);
+    let mut config = ServerConfig::default();
+    config
+        .apply_file(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/config/zubspace_server.17th-parallel.toml"
+        ))
+        .expect("the 17th Parallel instance config should parse");
+    assert!(config.bots_off_record);
+    assert!(config.bots_earn_no_points);
+    assert!(config.bot_kills_earn_no_points);
+    assert!(config.friendly_bomb_blasts);
+    assert!(!ServerConfig::default().friendly_bomb_blasts);
+    assert!(!ServerConfig::default().bots_earn_no_points);
+    assert!(!ServerConfig::default().bot_kills_earn_no_points);
+    for shipped in [
+        "/config/zubspace_server.toml",
+        "/config/zubspace_server.extreme.toml",
+        "/deploy/prod/zubspace_server.toml",
+        "/deploy/dev/zubspace_server.toml",
+    ] {
+        let mut config = ServerConfig::default();
+        config
+            .apply_file(&format!("{}{shipped}", env!("CARGO_MANIFEST_DIR")))
+            .expect("shipped config should parse");
+        assert!(!config.bots_off_record, "{shipped}");
+        assert!(!config.bots_earn_no_points, "{shipped}");
+        assert!(!config.bot_kills_earn_no_points, "{shipped}");
+        assert!(!config.friendly_bomb_blasts, "{shipped}");
+    }
 }
 
 #[test]

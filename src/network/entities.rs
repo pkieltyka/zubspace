@@ -1153,6 +1153,138 @@ pub struct NetworkChatEntry {
     pub(crate) message: String,
 }
 
+/// A loose ball's motion between server updates, in the server's and the
+/// reference client's integer units: thousandths of a pixel, velocity per
+/// server tick (hundredths of a second), friction scaled by a million. Each
+/// axis moves on its own and reverses when it lands in a solid tile, so the
+/// ball bounces off walls instead of flying through them until the next
+/// update (the server sends one about once a second).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PowerballMotion {
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) velocity_x: i16,
+    pub(crate) velocity_y: i16,
+    pub(crate) friction: u32,
+    /// The thrower's ship friction, filled in on the first step because the
+    /// update itself doesn't carry the ship.
+    pub(crate) friction_delta: Option<i16>,
+    pub(crate) tick_remainder: f32,
+}
+
+impl PowerballMotion {
+    const POSITION_SCALE: u32 = 1_000;
+    const TILE_SCALE: u32 = 16_000;
+    const FRICTION_SCALE: u32 = 1_000_000;
+    // The reference client's catch-up limit: a minute of ticks.
+    const MAX_STEPS_PER_UPDATE: u32 = 6_000;
+
+    pub(crate) fn from_wire(x: u16, y: u16, velocity_x: i16, velocity_y: i16) -> Self {
+        Self {
+            x: u32::from(x) * Self::POSITION_SCALE,
+            y: u32::from(y) * Self::POSITION_SCALE,
+            velocity_x,
+            velocity_y,
+            friction: if velocity_x != 0 || velocity_y != 0 {
+                Self::FRICTION_SCALE
+            } else {
+                0
+            },
+            friction_delta: None,
+            tick_remainder: 0.0,
+        }
+    }
+
+    /// A later update for the same throw keeps the decay already spent, as
+    /// the server does, rather than restarting it at full speed.
+    pub(crate) fn continue_throw(mut self, previous: &Self) -> Self {
+        if self.friction != 0 && previous.friction != 0 {
+            self.friction = previous.friction;
+            self.friction_delta = previous.friction_delta;
+            self.tick_remainder = previous.tick_remainder;
+        }
+        self
+    }
+
+    fn position(&self) -> Vec2 {
+        vec2(
+            self.x as f32 / Self::POSITION_SCALE as f32,
+            self.y as f32 / Self::POSITION_SCALE as f32,
+        )
+    }
+
+    fn velocity(&self) -> Vec2 {
+        vec2(
+            crate::continuum_position::protocol_velocity_pixels_per_second(self.velocity_x),
+            crate::continuum_position::protocol_velocity_pixels_per_second(self.velocity_y),
+        )
+    }
+
+    fn advance(
+        &mut self,
+        dt: f32,
+        friction_delta: impl FnOnce() -> i16,
+        tile_is_solid: &mut impl FnMut(u16, u16) -> bool,
+    ) {
+        self.tick_remainder += dt.max(0.0) * 100.0;
+        let steps = (self.tick_remainder.floor() as u32).min(Self::MAX_STEPS_PER_UPDATE);
+        self.tick_remainder = (self.tick_remainder - steps as f32).clamp(0.0, 1.0);
+        if steps == 0 || self.friction == 0 {
+            return;
+        }
+        let friction_delta = *self.friction_delta.get_or_insert_with(friction_delta);
+        for _ in 0..steps {
+            if self.friction == 0 {
+                break;
+            }
+            Self::axis(
+                &mut self.x,
+                &mut self.velocity_x,
+                self.y,
+                true,
+                tile_is_solid,
+            );
+            Self::axis(
+                &mut self.y,
+                &mut self.velocity_y,
+                self.x,
+                false,
+                tile_is_solid,
+            );
+            let friction = i64::from(self.friction / 1_000);
+            let scale = |velocity: i16| {
+                ((i64::from(velocity) * friction) / 1_000)
+                    .clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
+            };
+            self.velocity_x = scale(self.velocity_x);
+            self.velocity_y = scale(self.velocity_y);
+            self.friction = self.friction.wrapping_sub_signed(i32::from(friction_delta));
+        }
+    }
+
+    fn axis(
+        position: &mut u32,
+        velocity: &mut i16,
+        other: u32,
+        x_axis: bool,
+        tile_is_solid: &mut impl FnMut(u16, u16) -> bool,
+    ) {
+        let previous = *position;
+        *position = position.wrapping_add_signed(i32::from(*velocity));
+        let axis_tile = (*position / Self::TILE_SCALE) as u16;
+        let other_tile = (other / Self::TILE_SCALE) as u16;
+        let solid = if x_axis {
+            tile_is_solid(axis_tile, other_tile)
+        } else {
+            tile_is_solid(other_tile, axis_tile)
+        };
+        if solid {
+            *position = previous;
+            *velocity = velocity.wrapping_neg();
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct NetworkPowerball {
     pub(crate) ball_id: u8,
@@ -1168,13 +1300,7 @@ pub struct NetworkPowerball {
     /// including an explicit unlocked `None`. False is legacy provenance.
     pub(crate) authoritative_unlock_provenance: bool,
     pub(crate) age_since_update: f32,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum NetworkPowerballRadarKind {
-    Loose,
-    TeamCarrier,
-    EnemyCarrier,
+    pub(crate) motion: PowerballMotion,
 }
 
 impl NetworkPowerball {
@@ -1199,6 +1325,12 @@ impl NetworkPowerball {
             killer_pickup_unlock_tick: None,
             authoritative_unlock_provenance: false,
             age_since_update: 0.0,
+            motion: PowerballMotion::from_wire(
+                update.x,
+                update.y,
+                update.velocity_x,
+                update.velocity_y,
+            ),
         })
     }
 
@@ -1208,11 +1340,22 @@ impl NetworkPowerball {
             || continuum_tick_diff(update.timestamp, self.timestamp) > 0
     }
 
-    pub(crate) fn update(&mut self, dt: f32) {
+    /// Moves a loose ball with the server's physics. `friction_delta` gives
+    /// the thrower's ship friction; `tile_is_solid` answers for the ball's
+    /// last-touch team, so that team's own bricks let it through.
+    pub(crate) fn update(
+        &mut self,
+        dt: f32,
+        friction_delta: impl FnOnce() -> i16,
+        tile_is_solid: &mut impl FnMut(u16, u16) -> bool,
+    ) {
         self.age_since_update += dt.max(0.0);
-        if !self.carried {
-            self.position += self.velocity * dt;
+        if self.carried {
+            return;
         }
+        self.motion.advance(dt, friction_delta, tile_is_solid);
+        self.position = self.motion.position();
+        self.velocity = self.motion.velocity();
     }
 
     pub(crate) fn phased_passing(&self, pass_delay_seconds: f32) -> bool {
@@ -1261,26 +1404,6 @@ impl NetworkPowerball {
         !self.carried
             && self.owner_id == Some(player_id)
             && self.velocity.length_squared() > f32::EPSILON
-    }
-
-    pub(crate) fn radar_kind(
-        &self,
-        world: &NetworkWorld,
-        viewer_frequency: u16,
-    ) -> NetworkPowerballRadarKind {
-        if self.carried {
-            if let Some(owner_id) = self.owner_id {
-                if let Some(carrier) = world.players.get(&owner_id) {
-                    return if carrier.frequency == viewer_frequency {
-                        NetworkPowerballRadarKind::TeamCarrier
-                    } else {
-                        NetworkPowerballRadarKind::EnemyCarrier
-                    };
-                }
-            }
-        }
-
-        NetworkPowerballRadarKind::Loose
     }
 
     pub(crate) fn display_position(&self, world: &NetworkWorld, tuning: &ArenaTuning) -> Vec2 {

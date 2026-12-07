@@ -19,7 +19,7 @@ max_players = 500
 # Independent of the arena's InitialBounty (30 in Chaos).
 maxed_spawn_loadout = true
 # At 15 bots, the AI mix is 3 Hard / 5 Medium / 7 Easy; tiers persist across respawns.
-bot_count = 0
+bot_count = 3
 # Ship numbers 1–8, distributed evenly across the total bot_count.
 # Example: bot_count=15, bot_ship_types="1,2,4,5,7" gives three of each.
 bot_ship_types = "1"
@@ -141,3 +141,22 @@ signaling_require_https = false
 signaling_trust_proxy_headers = false
 signaling_offer_rate_per_minute = 240
 signaling_max_offer_bytes = 131072
+
+# Zones hosted by other Zubspace instances, on this machine or another one.
+# The main menu shows each as a link marked ↗ that opens that instance.
+# server_url is optional and lets the menu show the zone's live player count.
+# See docs/deployment.md, "Zones on other instances".
+# The other local instances (`make start INSTANCE=<name>`).
+# `make start INSTANCE=17th-parallel`
+[[remote_zone]]
+id = "17th-parallel"
+display_name = "17th Parallel"
+url = "http://127.0.0.1:7100/"
+server_url = "http://127.0.0.1:9101"
+
+# `make start INSTANCE=extreme`
+[[remote_zone]]
+id = "extreme"
+display_name = "Extreme"
+url = "http://127.0.0.1:7200/"
+server_url = "http://127.0.0.1:9201"

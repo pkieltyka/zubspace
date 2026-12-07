@@ -46,14 +46,23 @@ impl Game {
                 continue;
             }
             let label = ship_label(&decoy.owner_name, decoy.owner_bounty, false, false);
-            self.draw_ship_label_text(
-                pos + vec2(0.0, -34.0),
+            self.draw_ship_name(
+                pos,
+                0,
                 &label,
                 super::ships::ship_label_color_for_frequency(
                     decoy.frequency,
                     self.viewer_frequency(),
                     false,
                 ),
+                // A bot's decoy wears the bot icon too, or it would give
+                // itself away.
+                super::ships::NameMarks {
+                    leader: false,
+                    bot: decoy
+                        .remote_source
+                        .is_some_and(|source| crate::is_server_bot_id(source.identity.player_id())),
+                },
             );
             self.decoy_name_label_presentations
                 .set(self.decoy_name_label_presentations.get() + 1);

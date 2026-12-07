@@ -137,6 +137,8 @@ mod roster;
 mod scale_bench;
 #[path = "tests/snapshot.rs"]
 mod snapshot;
+#[path = "tests/team_play.rs"]
+mod team_play;
 #[path = "tests/zone_files.rs"]
 mod zone_files;
 

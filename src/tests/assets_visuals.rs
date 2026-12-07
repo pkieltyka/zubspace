@@ -225,14 +225,16 @@ fn decodes_original_flag_and_goal_sheet_dimensions() {
 }
 
 #[test]
-fn goal_radar_colors_match_reference_game_reference() {
+fn goal_radar_colors_match_teammate_and_enemy_radar_colors() {
     assert_eq!(
         radar_goal_tile_color(true),
-        Color::from_rgba(33, 156, 173, 255)
+        Color::from_rgba(255, 255, 57, 255),
+        "your goal is teammate yellow"
     );
     assert_eq!(
         radar_goal_tile_color(false),
-        Color::from_rgba(8, 57, 255, 255)
+        Color::from_rgba(82, 82, 214, 255),
+        "their goal is enemy grey-blue"
     );
     assert_eq!(
         radar_tile_color(GOAL_TILE_ID),

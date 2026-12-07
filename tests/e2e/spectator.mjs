@@ -168,27 +168,28 @@ async function main() {
       await waitUntil("confirmed spectator observer scope", async () => (await state()).localGameplayState.observerReady === true, 10_000);
     };
     const heldListChecks = [];
+    // Space toggles the list. Opening it must not change the spectator
+    // target, move the free camera or send any gameplay input.
     async function checkHeldList(label, followingId = null) {
       const before = await state();
-      const keys = ["Space", "ArrowRight", "ArrowDown", "Control", "q"];
+      await alpha.press("Space", 70);
       try {
-        for (const key of keys) await alpha.keyDown(key);
-        await waitUntil(`${label}: held list renders`, async () => (await state()).scoreboardVisible, 3000);
+        await waitUntil(`${label}: toggled list renders`, async () => (await state()).scoreboardVisible, 3000);
         await sleep(450);
-        const held = await state();
-        if (!held.scoreboardVisible || held.localGameplayState.spectatingPlayerId !== followingId)
-          throw new Error(`${label}: list controls changed the spectator target`);
-        if (held.clientInputSeq !== before.clientInputSeq || held.positionsSent !== before.positionsSent
-          || JSON.stringify(held.semanticInputCounts) !== JSON.stringify(before.semanticInputCounts))
-          throw new Error(`${label}: held list opened spectator gameplay or leaked actions`);
-        if (followingId === null && Math.hypot(held.playerX-before.playerX, held.playerY-before.playerY) > 1)
-          throw new Error(`${label}: held list panned the free camera`);
+        const shown = await state();
+        if (!shown.scoreboardVisible || shown.localGameplayState.spectatingPlayerId !== followingId)
+          throw new Error(`${label}: opening the list changed the spectator target`);
+        if (shown.clientInputSeq !== before.clientInputSeq || shown.positionsSent !== before.positionsSent
+          || JSON.stringify(shown.semanticInputCounts) !== JSON.stringify(before.semanticInputCounts))
+          throw new Error(`${label}: opening the list opened spectator gameplay or leaked actions`);
+        if (followingId === null && Math.hypot(shown.playerX-before.playerX, shown.playerY-before.playerY) > 1)
+          throw new Error(`${label}: opening the list panned the free camera`);
         screenshots[`player-list-${label}`] = await alpha.screenshot();
-        heldListChecks.push({ label, followingId, inputSequenceUnchanged: true, actionCountsUnchanged: true });
+        heldListChecks.push({ label, followingId, toggled: true, inputSequenceUnchanged: true, actionCountsUnchanged: true });
       } finally {
-        for (const key of keys.toReversed()) await alpha.keyUp(key).catch(() => {});
+        await alpha.press("Space", 70);
       }
-      await waitUntil(`${label}: release hides list`, async () => !(await state()).scoreboardVisible, 3000);
+      await waitUntil(`${label}: second Space hides list`, async () => !(await state()).scoreboardVisible, 3000);
     }
     await enterSpectator();
     screenshots["free-camera-initial"] = await alpha.screenshot();
@@ -273,6 +274,11 @@ async function main() {
     await alpha.press("Space", 70);
     const inMenu = await state();
     if (Math.abs(inMenu.playerX - menuPose.playerX) > 1 || inMenu.localGameplayState.spectatingPlayerId !== null) throw new Error("menu did not isolate observer controls");
+    // Space still toggles the player list under the menu; close it again.
+    if (inMenu.scoreboardVisible) {
+      await alpha.press("Space", 70);
+      await waitUntil("second Space hides the list under the menu", async () => !(await state()).scoreboardVisible, 3000);
+    }
     await alpha.press("1", 70);
     await waitUntil("Esc + 1 returns to playable ship", async () => { const m = await state(); return m.playerAlive && m.gameplayStepReady; }, 15_000);
     await rendezvousPlayers(alpha, beta, server);

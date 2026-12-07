@@ -100,6 +100,9 @@ struct Snapshot {
     free_for_all: bool,
     maxed_spawn_loadout: bool,
     players: Vec<(u16, String, bool)>,
+    /// `[[remote_zone]]` declarations: zones other instances host.
+    remote_zones: Vec<crate::remote_zones::RemoteZone>,
+    allow_zone_switching: bool,
     diagnostics: serde_json::Map<String, Value>,
     arena_tick: u64,
 }
@@ -111,8 +114,10 @@ impl Snapshot {
             catalog: state.zone_catalog_json.clone(),
             active: state.config.default_zone.clone(),
             max_players: state.config.max_players,
-            free_for_all: state.config.free_for_all,
+            free_for_all: crate::team_play::zone_free_for_all(&state),
             maxed_spawn_loadout: state.config.maxed_spawn_loadout,
+            remote_zones: state.config.remote_zones.clone(),
+            allow_zone_switching: state.config.allow_zone_switching,
             players: state
                 .clients
                 .values()
@@ -151,7 +156,18 @@ impl Snapshot {
                         json!(if open { "open" } else { "standby" }),
                     );
                     object.insert("default".into(), json!(open));
-                    object.insert("listed".into(), json!(metadata["id"] == "chaos-zone"));
+                    // Each zone's own choice (`listed` in its zone.bundle). A
+                    // zone declared as hosted elsewhere is linked there instead.
+                    let remote = self
+                        .remote_zones
+                        .iter()
+                        .any(|zone| metadata["id"] == zone.id.as_str());
+                    // A locked instance offers only the zone it plays.
+                    let joinable = open || self.allow_zone_switching;
+                    object.insert(
+                        "listed".into(),
+                        json!(!remote && joinable && metadata["listed"].as_bool().unwrap_or(false)),
+                    );
                     object.insert(
                         "total_players".into(),
                         json!(if open { self.players.len() } else { 0 }),
@@ -310,7 +326,11 @@ pub(super) fn handle(
                     _ => unreachable!(),
                 }
             } else {
-                json!({"total_players":snapshot.players.len(),"zones":zones})
+                json!({
+                    "total_players": snapshot.players.len(),
+                    "zones": zones,
+                    "remote_zones": crate::remote_zones::remote_zones_json(&snapshot.remote_zones),
+                })
             }
         }
     };
@@ -328,8 +348,8 @@ pub(super) fn handle(
                 .collect::<Vec<_>>()
                 .join(",");
             format!(
-                "{{\"total_players\":{},\"zones\":[{zones}]}}",
-                catalog["total_players"]
+                "{{\"total_players\":{},\"zones\":[{zones}],\"remote_zones\":{}}}",
+                catalog["total_players"], catalog["remote_zones"]
             )
         }
         _ => body.to_string(),

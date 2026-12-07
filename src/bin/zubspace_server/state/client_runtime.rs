@@ -562,7 +562,8 @@ impl ClientHandle {
             self.server_top_speed = arena_ship_max_speed_pixels_per_second(ship);
             self.server_rotation_per_second = arena_ship_max_rotation_per_second(ship);
             self.server_recharge_per_second = arena_ship_max_recharge_per_second(ship);
-            self.server_weapons = WeaponInventory::maximized(weapon_inventory_tuning(ship));
+            self.server_weapons =
+                crate::arena_settings::maxed_weapon_inventory(weapon_inventory_tuning(ship));
             self.server_status = StatusInventory::maximized(status_inventory_tuning(ship));
         }
         self.advance_server_prize_state_revision();

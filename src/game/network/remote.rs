@@ -343,6 +343,19 @@ impl Game {
             };
             self.remote_projectiles.retain(keep);
             self.prepared_remote_projectiles.retain(keep);
+            // The server reports a bullet (type 1, or 2 when bouncing) consumed
+            // only when it strikes a ship; walls end bullets on each client,
+            // which draws that burst itself. So a bullet terminal is a ship hit:
+            // draw the impact burst where the server saw the contact, for the
+            // shooter's own bullets too.
+            if matches!(weapon_type, 1 | 2) {
+                let pos = vec2(state.position_x, state.position_y);
+                if own_state {
+                    self.add_bullet_impact(pos);
+                } else {
+                    self.add_remote_bullet_impact(pos, identity);
+                }
+            }
             if matches!(weapon_type, 3 | 4 | 8) {
                 let tuning = self.tuning.ship(state.source.ship as usize);
                 let shutdown_time = emp_bomb_shutdown_time(
@@ -2280,6 +2293,33 @@ mod tests {
     }
 
     #[test]
+    fn own_bouncing_bullet_hit_draws_one_impact_from_the_server_report() {
+        let mut game = Game::new_network_authority_test();
+        install_realtime_authority_scope(&mut game);
+        install_predicted_own_bullet(&mut game, 3, 42, 0);
+        let state = own_projectile_state(42);
+        assert_eq!(state.weapon_data & 0x1f, 2, "a bouncing bullet");
+        assert!(game.apply_realtime_projectile_state(77, 88, 1, 120, state));
+        assert!(game.bullet_impacts.is_empty(), "flight draws no burst");
+        let terminal = crate::realtime_event::RealtimeProjectileStateEvent {
+            terminal: true,
+            ..state
+        };
+        assert!(game.apply_realtime_projectile_state(77, 88, 2, 121, terminal));
+        assert_eq!(game.bullet_impacts.len(), 1);
+        assert_eq!(
+            game.bullet_impacts[0].pos,
+            vec2(terminal.position_x, terminal.position_y)
+        );
+        assert_eq!(
+            game.bullet_impacts[0].remote_source, None,
+            "the shooter's own burst"
+        );
+        assert!(!game.apply_realtime_projectile_state(77, 88, 2, 121, terminal));
+        assert_eq!(game.bullet_impacts.len(), 1);
+    }
+
+    #[test]
     fn owner_reconciliation_replaces_each_barrel_once_and_terminal_retires_the_group() {
         let mut game = Game::new_network_authority_test();
         install_realtime_authority_scope(&mut game);
@@ -3467,6 +3507,34 @@ mod tests {
         assert_eq!(game.remote_projectiles.len(), 2);
         assert!(!game.apply_realtime_projectile_state(77, 89, 15, 140, terminal));
         assert_eq!(game.remote_projectiles.len(), 2);
+    }
+
+    #[test]
+    fn bullet_terminal_draws_one_impact_where_the_server_saw_the_hit() {
+        for weapon_type in [1, 2] {
+            let mut game = Game::new_network_authority_test();
+            install_realtime_authority_scope(&mut game);
+            game.network_world
+                .players
+                .insert(1, remote_presentation_actor(1, 7));
+            let source = realtime_weapon(1, 1, weapon_type);
+            game.apply_realtime_weapon_visual(77, 88, 10, 110, source);
+            let mut terminal = realtime_projectile_state(source, 99, 130);
+            terminal.terminal = true;
+            assert!(game.apply_realtime_projectile_state(77, 88, 12, 130, terminal));
+            assert_eq!(
+                game.bullet_impacts.len(),
+                1,
+                "weapon type {weapon_type}: every bullet's ship hit draws the burst"
+            );
+            assert_eq!(
+                game.bullet_impacts[0].pos,
+                vec2(terminal.position_x, terminal.position_y)
+            );
+            // A replayed terminal draws nothing more.
+            assert!(!game.apply_realtime_projectile_state(77, 88, 12, 130, terminal));
+            assert_eq!(game.bullet_impacts.len(), 1);
+        }
     }
 
     #[test]

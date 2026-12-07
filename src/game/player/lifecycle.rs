@@ -330,12 +330,16 @@ impl Game {
         &mut self,
         actions: Vec<SemanticInputAction>,
     ) -> Vec<SemanticInputAction> {
-        if self.scoreboard_visible {
-            return Vec::new();
-        }
         let mut gameplay_actions = Vec::new();
         let mut crossed_session_boundary = false;
         for mut action in actions {
+            // Backtick toggles the menu except while typing, where it is text.
+            if action.kind == SemanticInputActionKind::ToggleMenu {
+                if self.chat.active {
+                    continue;
+                }
+                action.kind = SemanticInputActionKind::CancelChatOrToggleMenu;
+            }
             if self.chat.active {
                 match action.kind {
                     SemanticInputActionKind::ChatBackspace => self.chat.backspace(),
@@ -353,6 +357,11 @@ impl Game {
                     _ => {}
                 }
                 continue;
+            }
+            // Backspace deletes while typing; otherwise it random-warps like
+            // Shift+0.
+            if action.kind == SemanticInputActionKind::ChatBackspace {
+                action.kind = SemanticInputActionKind::RandomWarp;
             }
 
             if let SemanticInputActionKind::NumberShortcut(number) = action.kind {
@@ -378,6 +387,9 @@ impl Game {
             if self.main_menu_requested {
                 continue;
             }
+            if self.apply_display_action(action.kind) {
+                continue;
+            }
             if self.menu_visible {
                 gameplay_actions.clear();
                 crossed_session_boundary = true;
@@ -394,6 +406,7 @@ impl Game {
                         | SemanticInputActionKind::ToggleDeveloperOverlay
                         | SemanticInputActionKind::SelectShip(_)
                         | SemanticInputActionKind::MenuControls
+                        | SemanticInputActionKind::ShowControls
                         | SemanticInputActionKind::MenuFullscreen
                         | SemanticInputActionKind::MenuEnterSpectator
                         | SemanticInputActionKind::MenuToggleArenaDirectory
@@ -441,6 +454,10 @@ impl Game {
                     true
                 }
                 SemanticInputActionKind::MenuControls if self.menu_visible => {
+                    crate::browser_metrics::show_controls();
+                    true
+                }
+                SemanticInputActionKind::ShowControls => {
                     crate::browser_metrics::show_controls();
                     true
                 }
@@ -495,6 +512,7 @@ impl Game {
                 SemanticInputActionKind::ToggleSpectator
                 | SemanticInputActionKind::SelectShip(_)
                 | SemanticInputActionKind::MenuControls
+                | SemanticInputActionKind::ShowControls
                 | SemanticInputActionKind::MenuFullscreen
                 | SemanticInputActionKind::MenuEnterSpectator
                 | SemanticInputActionKind::MenuToggleArenaDirectory
@@ -629,7 +647,33 @@ impl Game {
         self.update_voice_audio(dt);
         self.update_energy_alarm(dt);
         let personal_koth_ended = self.network_world.update_koth_timers(dt);
-        self.network_world.update_powerballs(dt);
+        {
+            let map = &self.maps[self.map_index];
+            let bricks = &self.bricks;
+            let tuning = &self.tuning;
+            self.network_world.update_powerballs_on_map(
+                dt,
+                |ship| {
+                    // Tuning keeps 1 - SoccerBallFriction / 100000; recover
+                    // the raw per-tick decay the server steps with.
+                    let factor = tuning.ship(usize::from(ship)).soccer_ball_friction;
+                    ((1.0 - factor) * 100_000.0)
+                        .round()
+                        .clamp(0.0, f32::from(i16::MAX)) as i16
+                },
+                |frequency, x, y| {
+                    is_solid_world_for_frequency(
+                        map,
+                        vec2(
+                            f32::from(x) * TILE_SIZE + TILE_SIZE * 0.5,
+                            f32::from(y) * TILE_SIZE + TILE_SIZE * 0.5,
+                        ),
+                        frequency.unwrap_or(u16::MAX),
+                        bricks,
+                    )
+                },
+            );
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = personal_koth_ended;
         #[cfg(target_arch = "wasm32")]
@@ -637,10 +681,8 @@ impl Game {
             self.send_network_end_koth_timer();
         }
 
-        let gameplay_input_enabled = !self.chat.active
-            && !self.menu_visible
-            && !self.scoreboard_visible
-            && !self.main_menu_requested;
+        let gameplay_input_enabled =
+            !self.chat.active && !self.menu_visible && !self.main_menu_requested;
 
         if self.update_player_respawn(dt) {
             // Respawning ships keep world effects ticking but cannot steer or fire.
@@ -717,7 +759,6 @@ impl Game {
             if self.spectator_mode
                 && !self.menu_visible
                 && !self.chat.active
-                && !self.scoreboard_visible
                 && !self.main_menu_requested
             {
                 self.update_spectator(observer_dt, render_input, &observer_actions);
@@ -734,6 +775,13 @@ impl Game {
             }
         } else {
             for mut action in pending_actions {
+                // Backtick toggles the menu except while typing, where it is text.
+                if action.kind == SemanticInputActionKind::ToggleMenu {
+                    if self.chat.active {
+                        continue;
+                    }
+                    action.kind = SemanticInputActionKind::CancelChatOrToggleMenu;
+                }
                 if self.chat.active {
                     match action.kind {
                         SemanticInputActionKind::ChatBackspace => self.chat.backspace(),
@@ -753,6 +801,11 @@ impl Game {
                         _ => {}
                     }
                     continue;
+                }
+                // Backspace deletes while typing; otherwise it random-warps
+                // like Shift+0.
+                if action.kind == SemanticInputActionKind::ChatBackspace {
+                    action.kind = SemanticInputActionKind::RandomWarp;
                 }
                 #[cfg(any(test, target_arch = "wasm32"))]
                 if self.retain_unready_ship_return_action(action.kind) {
@@ -777,6 +830,9 @@ impl Game {
                 if self.main_menu_requested {
                     continue;
                 }
+                if self.apply_display_action(action.kind) {
+                    continue;
+                }
                 if self.menu_visible {
                     if action.kind == SemanticInputActionKind::RepelOrMenuQuit {
                         self.request_main_menu();
@@ -789,6 +845,7 @@ impl Game {
                             | SemanticInputActionKind::ToggleArenaDirectory
                             | SemanticInputActionKind::ToggleDeveloperOverlay
                             | SemanticInputActionKind::MenuControls
+                            | SemanticInputActionKind::ShowControls
                             | SemanticInputActionKind::MenuFullscreen
                     ) {
                         continue;
@@ -808,6 +865,9 @@ impl Game {
                         }
                     }
                     SemanticInputActionKind::MenuControls if self.menu_visible => {
+                        crate::browser_metrics::show_controls();
+                    }
+                    SemanticInputActionKind::ShowControls => {
                         crate::browser_metrics::show_controls();
                     }
                     SemanticInputActionKind::MenuFullscreen if self.menu_visible => {
@@ -1387,6 +1447,47 @@ mod menu_shortcut_tests {
     }
 
     #[test]
+    fn backtick_toggles_the_menu_but_types_in_chat() {
+        let mut game = Game::new_network_authority_test();
+        game.process_semantic_actions(vec![action(SemanticInputActionKind::ToggleMenu)]);
+        assert!(game.menu_visible);
+        game.process_semantic_actions(vec![action(SemanticInputActionKind::ToggleMenu)]);
+        assert!(!game.menu_visible);
+        game.chat.begin_input();
+        game.process_semantic_actions(vec![action(SemanticInputActionKind::ToggleMenu)]);
+        assert!(game.chat.active, "backtick is text while typing");
+        assert!(!game.menu_visible);
+        game.process_semantic_actions(vec![action(
+            SemanticInputActionKind::CancelChatOrToggleMenu,
+        )]);
+        assert!(!game.chat.active, "Escape still cancels chat");
+    }
+
+    #[test]
+    fn backspace_random_warps_but_deletes_in_chat() {
+        let mut game = Game::new_network_authority_test();
+        let kinds = |actions: Vec<SemanticInputAction>| {
+            actions
+                .into_iter()
+                .map(|action| action.kind)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            kinds(
+                game.process_semantic_actions(vec![action(SemanticInputActionKind::ChatBackspace)])
+            ),
+            [SemanticInputActionKind::RandomWarp]
+        );
+        game.chat.begin_input();
+        game.chat.input = "gg".to_owned();
+        assert!(
+            game.process_semantic_actions(vec![action(SemanticInputActionKind::ChatBackspace)])
+                .is_empty()
+        );
+        assert_eq!(game.chat.input, "g", "Backspace deletes while typing");
+    }
+
+    #[test]
     fn opening_and_closing_menu_does_not_replay_same_batch_weapons() {
         let mut game = Game::new_network_authority_test();
         assert!(
@@ -1788,16 +1889,17 @@ mod mouse_layer_tests {
     use super::*;
 
     #[test]
-    fn mouse_weapon_actions_are_consumed_by_menu_chat_and_player_list() {
+    fn mouse_weapon_actions_are_consumed_by_menu_and_chat_but_not_player_list() {
         let mut game = Game::new_network_authority_test();
         for layer in 0..4 {
             game.menu_visible = layer == 0;
             game.chat.active = layer == 1;
+            // Space toggles the list, which stays up while flying and fighting.
             game.scoreboard_visible = layer == 2;
             let mut input =
                 RenderInputContext::from_mouse([], [MouseButton::Left, MouseButton::Right]);
             let actions = game.process_semantic_actions(input.drain_actions());
-            assert_eq!(actions.len(), if layer == 3 { 2 } else { 0 });
+            assert_eq!(actions.len(), if layer >= 2 { 2 } else { 0 });
         }
     }
 }

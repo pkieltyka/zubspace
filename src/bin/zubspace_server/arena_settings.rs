@@ -85,6 +85,26 @@ pub(crate) fn settings_packet_from_bundle(zone_id: &str, bytes: &[u8]) -> Result
     Ok(packet)
 }
 
+pub(crate) fn maxed_loadout_bouncing_from_bundle(
+    zone_id: &str,
+    bytes: &[u8],
+) -> Result<bool, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|err| format!("arena settings for zone {zone_id:?} are not UTF-8: {err}"))?;
+    profile::server_maxed_loadout_bouncing(text)
+        .map_err(|err| format!("arena settings for zone {zone_id:?} are invalid: {err}"))
+}
+
+pub(crate) fn team_settings_from_bundle(
+    zone_id: &str,
+    bytes: &[u8],
+) -> Result<crate::team_play::TeamSettings, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|err| format!("arena settings for zone {zone_id:?} are not UTF-8: {err}"))?;
+    profile::server_team_settings(text)
+        .map_err(|err| format!("arena settings for zone {zone_id:?} are invalid: {err}"))
+}
+
 pub(crate) fn brick_span_from_bundle(zone_id: &str, bytes: &[u8]) -> Result<u8, String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|err| format!("arena settings for zone {zone_id:?} are not UTF-8: {err}"))?;
@@ -109,7 +129,17 @@ pub(crate) fn objective_profile_from_bundle(
         (ship_radius_pixels_from(settings_packet, ship as u8).round() as i64).clamp(1, 65_535)
             as u16
     });
-    profile::server_objective_profile(text, collision_radius_pixels)
+    let ship_u16 = |ship: usize, field: usize| {
+        let offset = CONTINUUM_SHIP_SETTINGS_OFFSET + ship * CONTINUUM_SHIP_SETTINGS_SIZE + field;
+        u16::from_le_bytes([settings_packet[offset], settings_packet[offset + 1]])
+    };
+    let soccer = profile::SoccerShipSettings {
+        throw_time: std::array::from_fn(|ship| ship_u16(ship, 98)),
+        friction: std::array::from_fn(|ship| ship_u16(ship, 100)),
+        proximity: std::array::from_fn(|ship| ship_u16(ship, 102)),
+        speed: std::array::from_fn(|ship| ship_u16(ship, 104)),
+    };
+    profile::server_objective_profile(text, collision_radius_pixels, soccer)
         .map_err(|err| format!("arena settings for zone {zone_id:?} are invalid: {err}"))
 }
 
@@ -226,7 +256,8 @@ pub(crate) fn arena_ship_turret_speed_penalty(ship: u8) -> f32 {
 /// apply this impulse after the movement/collision step and before the client
 /// publishes the position carrying that weapon.
 pub(crate) fn arena_ship_bomb_recoil_speed(ship: u8) -> f32 {
-    read_ship_u16(ship, 72) as f32 / 10.0
+    // Signed: a negative BombThrust pushes the ship forward.
+    f32::from(read_ship_i16(ship, 72)) / 10.0
 }
 
 /// InitialThrust in px/s² (offset 52, ×10). The base thrust before
@@ -529,6 +560,25 @@ pub(crate) fn arena_brick_span() -> u8 {
         .get(ACTIVE_SETTINGS_PROFILE.load(Ordering::Acquire))
         .map(|zone| zone.brick_span)
         .expect("active brick-span profile must name a loaded zone")
+}
+
+/// Whether the active zone's maxed spawn loadout includes bouncing bullets
+/// (`[MaxedLoadout] BouncingBullets`, default on).
+pub(crate) fn arena_maxed_loadout_bouncing() -> bool {
+    crate::zone::server_zone_maps()
+        .get(ACTIVE_SETTINGS_PROFILE.load(Ordering::Acquire))
+        .is_none_or(|zone| zone.maxed_loadout_bouncing)
+}
+
+/// The maxed spawn loadout's weapons for `ship` in the active zone.
+pub(crate) fn maxed_weapon_inventory(
+    tuning: crate::authority::WeaponInventoryTuning,
+) -> crate::authority::WeaponInventory {
+    let mut weapons = crate::authority::WeaponInventory::maximized(tuning);
+    if !arena_maxed_loadout_bouncing() {
+        weapons.bouncing_bullets = false;
+    }
+    weapons
 }
 
 #[cfg(test)]

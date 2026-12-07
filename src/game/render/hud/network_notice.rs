@@ -18,7 +18,8 @@ impl Game {
         let panel_width = text_width + text_pad_x * 2.0;
         let panel_height = text_height + text_pad_y * 2.0;
         let x = screen_width() - panel_margin - panel_width;
-        let y = 38.0;
+        // Below the energy, ping and frame-rate readouts, never over them.
+        let y = self.top_right_readouts_bottom() + 6.0;
         draw_rectangle(
             x,
             y,

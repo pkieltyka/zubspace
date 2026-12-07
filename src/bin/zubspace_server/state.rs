@@ -522,6 +522,9 @@ pub(crate) struct ClientHandle {
     /// login (`ArenaLoginRequest::PROTOCOL_REVISION`); 0 for older clients.
     /// Gates wire forms they could not parse.
     pub(crate) protocol_revision: u8,
+    /// When this connection last received the zone news, which rate-limits
+    /// repeated news requests (`session::serve_news_request`).
+    pub(crate) news_sent_at: Option<std::time::Instant>,
     /// Consecutive sent snapshots in which each listed actor was held at its
     /// acknowledged state to fit the send budget
     /// (`snapshot::choose_snapshot_holds`).
@@ -1426,6 +1429,8 @@ pub(crate) struct ServerState {
     pub(crate) life_seq_watermarks: HashMap<u16, u32>,
     pub(crate) next_brick_id: u16,
     pub(crate) objectives: crate::objectives::ObjectiveRegistry,
+    /// Turf flag owners and payout timers (`crate::team_play`).
+    pub(crate) turf: crate::team_play::TurfState,
     pub(crate) turret_links: HashMap<u16, u16>,
     pub(crate) active_bricks: Vec<ServerBrick>,
     pub(crate) active_projectiles: ProjectileRegistry,
@@ -2553,6 +2558,47 @@ impl ServerState {
 
     pub(crate) fn identity_matches_active_life(&self, identity: LifeIdentity) -> bool {
         self.active_life_identity(identity.player_id) == Some(identity)
+    }
+
+    /// Whether a kill changes wins and losses. With `bots_off_record` set, a
+    /// kill involving a bot, as killer or victim, changes neither side's
+    /// record; points, bounty and the kill message are unaffected.
+    ///
+    /// A team kill (`team_kill`) never changes either record.
+    pub(crate) fn kill_on_record(&self, killer_id: u16, victim_id: u16) -> bool {
+        !(self.team_kill(killer_id, victim_id)
+            || self.config.bots_off_record
+                && (killer_id >= crate::state::SERVER_BOT_ID_BASE
+                    || victim_id >= crate::state::SERVER_BOT_ID_BASE))
+    }
+
+    /// The frequency of a joined player or a server bot.
+    pub(crate) fn player_frequency(&self, player_id: u16) -> Option<u16> {
+        self.clients
+            .get(&player_id)
+            .map(|client| client.player.frequency)
+            .or_else(|| self.bot(player_id).map(|bot| bot.player.frequency))
+    }
+
+    /// Whether a kill is one teammate killing another (friendly fire, such as
+    /// a `friendly_bomb_blasts` blast). It earns no kill points or bounty and
+    /// changes nobody's wins or losses. A self-kill is not one.
+    pub(crate) fn team_kill(&self, killer_id: u16, victim_id: u16) -> bool {
+        killer_id != victim_id
+            && self.player_frequency(killer_id).is_some()
+            && self.player_frequency(killer_id) == self.player_frequency(victim_id)
+    }
+
+    /// Whether a bomb blast passes over this ship: a teammate of the bomber,
+    /// other than the bomber, unless `friendly_bomb_blasts` is set.
+    pub(crate) fn blast_spares(
+        &self,
+        player_id: u16,
+        frequency: u16,
+        owner_id: u16,
+        owner_frequency: u16,
+    ) -> bool {
+        !self.config.friendly_bomb_blasts && frequency == owner_frequency && player_id != owner_id
     }
 
     pub(crate) fn zone_map(&self) -> &'static ZoneMap {

@@ -76,6 +76,22 @@ impl Game {
             .draw_scaled(suffix, right, y, TextColor::Blue, TextAlign::Right, 1.0);
     }
 
+    /// The bottom of the readouts stacked in the top-right corner: the
+    /// energy digits, the ping below them and, while the player list is
+    /// open, its frame rate below that.
+    pub(super) fn top_right_readouts_bottom(&self) -> f32 {
+        let row =
+            (self.assets.energy_font.frame_size.y * 0.5).max(self.assets.tall_font.line_height());
+        let mut bottom = self.assets.energy_font.frame_size.y;
+        if self.networked_play {
+            bottom += 4.0 + row;
+        }
+        if self.scoreboard_visible {
+            bottom = self.assets.energy_font.frame_size.y + 8.0 + row * 2.0;
+        }
+        bottom
+    }
+
     pub(super) fn draw_connection_ping(&self) {
         if !self.networked_play {
             return;

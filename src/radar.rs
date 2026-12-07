@@ -272,13 +272,18 @@ pub(crate) fn radar_tile_color(id: u8) -> Option<Color> {
     Some(Color::from_rgba(90, 90, 90, 255))
 }
 
+/// Your team's goal is the yellow of you and your teammates on the radar;
+/// the other team's goal is the grey-blue of an ordinary enemy.
 pub(crate) fn radar_goal_tile_color(team_goal: bool) -> Color {
     if team_goal {
-        Color::from_rgba(33, 156, 173, 255)
+        RADAR_TEAMMATE_COLOR
     } else {
-        Color::from_rgba(8, 57, 255, 255)
+        RADAR_ENEMY_COLOR
     }
 }
+
+const RADAR_TEAMMATE_COLOR: Color = Color::new(1.0, 1.0, 57.0 / 255.0, 1.0);
+const RADAR_ENEMY_COLOR: Color = Color::new(82.0 / 255.0, 82.0 / 255.0, 214.0 / 255.0, 1.0);
 
 pub(crate) fn radar_player_style(
     is_self: bool,
@@ -296,13 +301,13 @@ pub(crate) fn radar_player_style(
     let color = if is_self {
         Color::from_rgba(255, 255, 220, 255)
     } else if same_frequency {
-        Color::from_rgba(255, 255, 57, 255)
+        RADAR_TEAMMATE_COLOR
     } else if carrying_ball || (carried_flags > 0 && flagger_on_radar) {
         Color::from_rgba(255, 57, 74, 255)
     } else if bounty >= REFERENCE_GAME_TARGET_BOUNTY {
         Color::from_rgba(165, 165, 255, 255)
     } else {
-        Color::from_rgba(82, 82, 214, 255)
+        RADAR_ENEMY_COLOR
     };
 
     (color, size)

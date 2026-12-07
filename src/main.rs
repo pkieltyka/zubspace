@@ -276,12 +276,13 @@ use ui::{
     client_file_request_notification, draw_player_banner, energy_alarm_active, energy_label,
     flag_reward_notification, flag_victory_notification, frequency_change_notification,
     koth_reset_notification, koth_time_added_notification, network_objective_status,
-    personal_koth_timer_notification, player_destroyed_notification, player_entered_notification,
-    player_killed_by_notification, player_left_notification, player_voice_notification,
-    prize_notification_text, push_notification_entry, server_file_transfer_notification,
-    server_version_notification, ship_frequency_change_notification, ship_label,
-    soccer_goal_notification, speed_game_over_notification, ufo_toggle_notification,
-    update_notification_entries, watched_damage_notification,
+    own_flag_reward_notification, personal_koth_timer_notification, player_destroyed_notification,
+    player_entered_notification, player_killed_by_notification, player_left_notification,
+    player_voice_notification, prize_notification_text, push_notification_entry,
+    server_file_transfer_notification, server_version_notification,
+    ship_frequency_change_notification, ship_label, soccer_goal_notification,
+    speed_game_over_notification, ufo_toggle_notification, update_notification_entries,
+    watched_damage_notification,
 };
 mod visibility;
 use visibility::{
@@ -401,6 +402,7 @@ async fn main() {
         // against the preceding draw and must not be resampled here.
         game.update_remote_presentation(bounded_presentation_step_seconds(render_dt));
         game.update_rocket_audio();
+        game.update_thrust_audio();
         game.draw(gameplay_clock.remainder_seconds() as f32, &render_input);
         if loading_overlay_visible && game.initial_presentation_ready() {
             assets::hide_loading_overlay();

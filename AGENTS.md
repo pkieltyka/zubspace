@@ -211,6 +211,15 @@ This file records the local workflow for Codex-style agents working in this repo
 - Build the client/server and start both detached with logs: `make start-local`
 - Stop stale services, rebuild, start both detached, and print the URL: `make restart-local`
 - Print the local RTC client URL: `make echo-client-link`
+- One local instance per zone, beside the default one (`make start`, also
+  `make start INSTANCE=chaos`): `make start INSTANCE=17th-parallel`
+  (client 7100, server 9101) or `make start INSTANCE=extreme` (7200, 9201) runs
+  `config/zubspace_server.<name>.toml` with logs `/tmp/zubspace-*-<name>.log`.
+  The default, 17th Parallel and Extreme configs link each other with
+  `[[remote_zone]]`. `make start ZONE_SWITCHING=false` passes `--no-zone-switching`
+  so the instance stays on its zone. `SERVER_PORT=<port>` (passed as `--bind`)
+  and `STATIC_PORT=<port>` move an instance for one run; the client defaults
+  to 2001 below the server port. `make stop` stops every local instance.
 - Play the optimized release bundle locally (serves `dist/` instead of the debug
   WASM that `index.html` loads): `make start-local-release`, or
   `make restart-local-release`
@@ -331,6 +340,14 @@ Rules for agents:
 ## Browser E2E Tests
 
 - Scenario-oriented browser tests live under `tests/e2e/`.
+- Firefox and Xvfb lanes ask for tools with `nix-shell -p geckodriver xvfb-run --run ...`
+  through `$(NIX_SHELL)` (`scripts/nix-shell-or-host`). With Nix installed that is plain
+  nix-shell; without it the wrapper checks the host has the tools and runs the command directly.
+  A snap geckodriver cannot drive a deb Firefox (`binary is not a Firefox executable`), and its
+  process cannot be signalled from an ordinary shell afterwards, so do not start it. Put Mozilla's
+  release geckodriver at `local/bin/geckodriver` (git-ignored; the wrapper picks it up) or set
+  `GECKODRIVER_BIN`:
+  `curl -L https://github.com/mozilla/geckodriver/releases/download/v0.37.1/geckodriver-v0.37.1-linux64.tar.gz | tar -xz -C local/bin`.
 - Generic service/browser helpers may remain under `tools/` when they are reused by smoke tests and E2E tests.
 - Rebuild the WASM client before launching any browser lane: `make dev` or `make build-client`.
   `make build` is server-only, so a lane started behind it drives whatever
@@ -462,23 +479,32 @@ scripts/e2e-hyprland-tools/disable                        # ... then switch the 
 
 ## Reference Game Client
 
-The behavioural reference for game-client semantics is the reference game client, checked out locally at
-`/home/peter/Dev/other/reference-game` (sources under `src/`). Consult it whenever a question is "what is this mechanic
-supposed to do" rather than "what does our code do" - several gameplay defects were only correctly specified after reading it.
+The behavioural reference for game-client semantics is the reference game client:
+[Null Space](https://github.com/plushmonkey/nullspace), plushmonkey's open-source C++ SubSpace/Continuum client (MIT).
+Clone it into the git-ignored `local/` folder (`/local/` in `.gitignore`), or use an existing checkout such as
+`/home/peter/Dev/other/reference-game`:
+
+```sh
+git clone https://github.com/plushmonkey/nullspace.git local/nullspace   # refresh: git -C local/nullspace pull --ff-only
+```
+
+Sources are under `src/null/`. Consult it whenever a question is "what is this mechanic supposed to do" rather than
+"what does our code do" - several gameplay defects were only correctly specified after reading it. The line numbers below
+match its commit `7ebdbc5` (2026-03-24).
 
 Where to look, by subject:
 
-- `src/WeaponManager` - weapon generation and every weapon's own lifetime. `GetWeaponTotalAliveTime` (~`:1056`)
+- `src/null/WeaponManager.cpp` - weapon generation and every weapon's own lifetime. `GetWeaponTotalAliveTime` (~`:1056`)
   gives per-type alive time (bullet, bomb, dropped-mine, decoy), `:938` stamps `end_tick` at generation, `:877-887` is the
   burst activation that fans `BurstShrapnel` independent bullets evenly around a full turn, and `:868-875` is linked-weapon
   teardown. Weapon lifetime belongs to the weapon, never to its owner.
-- `src/ShipController` - ship motion and input application. Afterburner (`:71-75`, `:121`, `:207`) substitutes the
+- `src/null/ShipController.cpp` - ship motion and input application. Afterburner (`:71-75`, `:121`, `:207`) substitutes the
   ship's `MaximumThrust` for normal thrust, costs `AfterburnerEnergy / 10 * dt`, and is gated on actually thrusting forward or
   backward. Ship damage/damage-level math (`:2022`) also lives here.
-- `src/ArenaSettings` - the tunables: per-ship `BurstSpeed` / `BurstShrapnel` / `BurstMax` / `InitialBurst` /
+- `src/null/ArenaSettings.h` - the tunables: per-ship `BurstSpeed` / `BurstShrapnel` / `BurstMax` / `InitialBurst` /
   `MaximumThrust` / `AfterburnerEnergy`, and arena-wide `BulletAliveTime` / `BombAliveTime` / `DecoyAliveTime` /
   `MineAliveTime` / `BurstDamageLevel`. Timeouts in this codebase are arena settings, not constants to hard-code.
-- `src/InputState` - the reference input action set. Our current movement-record bits are defined in
+- `src/null/InputState.h` - the reference input action set. Our current movement-record bits are defined in
   `src/gameplay/player_input.rs`: `BIT_THRUST=1`, `BIT_REVERSE=2`, `BIT_ROTATE_LEFT=4`,
   `BIT_ROTATE_RIGHT=8`, `BIT_AFTERBURNER_HELD=16`, `BIT_ROCKET_ACTIVATION_PULSE=32`,
   `BIT_SAFE_ZONE_WEAPON_STOP=64`. Firing is carried separately in the weapon payload;
@@ -508,7 +534,7 @@ Two differences that are ours by design, so do not "fix" them toward the referen
 - `make test-e2e-arena-kill-notifications` verifies a genuine-key kill reaches an
   uninvolved active player and spectator exactly once, including respawn recovery.
 - `make test-e2e-expanded-scoring` verifies exact server bounty points, kills,
-  deaths, average bounty and rating on both held-Space tables after genuine
+  deaths, average bounty and rating on both Space-toggled tables after genuine
   kills/respawns, then reconnects both identities and checks a fresh late join.
   It retains separate live/reconnect evidence with independent session/drain
   audits under `ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR` (a temporary root by default).
@@ -516,9 +542,10 @@ Two differences that are ours by design, so do not "fix" them toward the referen
 - `make test-e2e-main-menu` checks the public menu, live population, desktop/narrow-screen layout, editable saved names, Chaos default, hidden Extreme URL, and starfield teardown with a real Chrome/WebRTC join.
 
 - `make test-e2e-spectator` and `make test-e2e-spectator-firefox` verify free camera panning, human/bot roster following, observer input isolation, and Esc + 1/8 returning to play.
-- `make test-e2e-held-primary-fire` verifies held-Space/Up/Ctrl isolation in
-  ordinary two-human combat, then releases Space while Ctrl remains physically
-  down and requires repeated authoritative damage in both clients. Releasing
+- `make test-e2e-held-primary-fire` opens the player list with Space in
+  ordinary two-human combat, holds Ctrl underneath it, closes the list with a
+  second Space while Ctrl remains physically down, and requires repeated
+  authoritative damage in both clients. Releasing
   Ctrl must stop weapon emission. This complements the tap/auto-repeat and
   kill/respawn lanes; it does not replace them. The spectator and held-primary
   scripts support `ZUBSPACE_E2E_STATIC_ROOT=dist` with matching bundle provenance.
@@ -587,7 +614,8 @@ Two differences that are ours by design, so do not "fix" them toward the referen
 - `make test-e2e-bot-ship-variety` runs ordinary shipped Chaos with 15 moving,
   firing server bots across Warbird/Javelin/Leviathan/Terrier/Lancaster. It
   checks all five types draw/fire/deal damage, distinct FFA frequencies and
-  unique named roster entries, actual respawn, and held-Space roster scrolling.
+  unique named roster entries, actual respawn, and Space-toggled roster paging
+  with PgUp/PgDn.
   It also runs the companion three-bot Warbird/Terrier energy lane: exact
   per-activation debits, double-barrel grouping, cooldown and a continuous
   same-life window of at least eight shots over 300 ticks. Overlapping QA
@@ -697,3 +725,12 @@ Two differences that are ours by design, so do not "fix" them toward the referen
   completion and RTC cleanup. The debug-only hold is capped at ten seconds;
   this targeted lane is not general WAN or overload acceptance. See
   [`docs/e2e-diagnostics.md`](docs/e2e-diagnostics.md#slow-client-combat-isolation).
+
+- `make test-e2e-team-turf-soccer` plays 17th Parallel's team rules in one real
+  Chrome client with genuine keys: it claims a turf flag (checking the client
+  places the flag on its map tile), collects a timed `[Territory]` payout
+  ("Reward: N points" plus flag points), carries the ball into its team's goal
+  and scores with Insert, checking the team goal count and the goal reward. The
+  fixture zone uses 17th Parallel's own `arena.conf` with 5-second payouts, a
+  one-player minimum and a fixed ball spawn, on an open map with the zone's
+  tileset, one flag and two goals; it runs without bots.

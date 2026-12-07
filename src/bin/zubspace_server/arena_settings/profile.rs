@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 
 use crate::objectives::{
     FlagDropBehavior, FlagPolicy, FlagProfileSettings, FlagRewardSplit, FlagWinMode,
-    MAX_SERVER_FLAGS, ObjectiveSpawnArea, ObjectiveTeamLimits, ServerFlagProfile,
-    ServerObjectiveProfile,
+    MAX_SERVER_FLAGS, ObjectiveSpawnArea, ObjectiveTeamLimits, PowerballPolicy,
+    PowerballProfileSettings, ServerFlagProfile, ServerObjectiveProfile, ServerPowerballProfile,
 };
 use crate::wire::{put_i16, put_i32, put_u16, put_u32};
 
@@ -345,6 +345,75 @@ pub(super) fn server_brick_span(text: &str) -> Result<u8, String> {
     Ok(settings.required_range("Brick", "BrickSpan", 1, u8::MAX as i64)? as u8)
 }
 
+/// The team settings a zone authors (`crate::team_play`): `[Team]
+/// DesiredTeams`, `[Flag] CarryFlags`, and the `[Periodic]` and `[Territory]`
+/// payouts. `DesiredTeams` absent, 0 or 1 is free-for-all.
+pub(super) fn server_team_settings(text: &str) -> Result<crate::team_play::TeamSettings, String> {
+    let settings = IniSettings::parse(text)?;
+    let teams = match settings.optional("Team", "DesiredTeams") {
+        None | Some(0 | 1) => 0,
+        Some(teams @ 2..) if teams <= i64::from(crate::team_play::MAX_TEAMS) => teams as u8,
+        Some(other) => {
+            return Err(format!(
+                "arena setting Team:DesiredTeams must be 0..={}, got {other}",
+                crate::team_play::MAX_TEAMS
+            ));
+        }
+    };
+    let payout = |section: &str| -> Result<Option<crate::team_play::FlagPayout>, String> {
+        let Some(delay) = settings.optional(section, "RewardDelay") else {
+            return Ok(None);
+        };
+        let field = |key: &str, min: i64, max: i64| -> Result<i64, String> {
+            let value = settings.optional(section, key).unwrap_or(0);
+            if (min..=max).contains(&value) {
+                Ok(value)
+            } else {
+                Err(format!(
+                    "arena setting {section}:{key} must be {min}..={max}, got {value}"
+                ))
+            }
+        };
+        if !(0..=i64::from(u32::MAX >> 1)).contains(&delay) {
+            return Err(format!(
+                "arena setting {section}:RewardDelay out of range: {delay}"
+            ));
+        }
+        Ok(Some(crate::team_play::FlagPayout {
+            delay_ticks: delay as u32,
+            min_players: field("RewardMinimumPlayers", 0, 1024)? as u32,
+            points: field("RewardPoints", -1_000_000, 1_000_000)? as i32,
+            base_flags: field("RewardBaseFlags", 0, 1024)? as u32,
+        }))
+    };
+    Ok(crate::team_play::TeamSettings {
+        teams,
+        carry_flags: settings.optional("Flag", "CarryFlags"),
+        soccer_mode: (settings.optional("Soccer", "BallCount").unwrap_or(0) > 0)
+            .then(|| settings.optional("Soccer", "Mode").unwrap_or(0).clamp(0, 6) as u8),
+        periodic: payout("Periodic")?,
+        territory: payout("Territory")?,
+        spectator_hide_concealed: settings
+            .optional("Spectator", "HideConcealed")
+            .is_some_and(|value| value != 0),
+    })
+}
+
+/// Server-only `[MaxedLoadout] BouncingBullets`: whether the maxed spawn loadout
+/// (`maxed_spawn_loadout`) includes bouncing bullets. Absent means 1, the
+/// standing behaviour; a zone where bouncing bullets must be earned (picked up
+/// as a green) authors 0. It never enters the Continuum packet.
+pub(super) fn server_maxed_loadout_bouncing(text: &str) -> Result<bool, String> {
+    let settings = IniSettings::parse(text)?;
+    match settings.optional("MaxedLoadout", "BouncingBullets") {
+        None | Some(1) => Ok(true),
+        Some(0) => Ok(false),
+        Some(other) => Err(format!(
+            "arena setting MaxedLoadout:BouncingBullets must be 0 or 1, got {other}"
+        )),
+    }
+}
+
 /// Server-only `[Objective]` section: the authoritative objectives a zone runs.
 /// Continuum's 1428-byte arena-settings packet carries no objective spawn
 /// geometry, so these keys live in the same authored per-zone INI but never
@@ -359,7 +428,100 @@ pub(super) fn server_brick_span(text: &str) -> Result<u8, String> {
 /// than defaulted in Rust. A section that authors objective rules without ever
 /// stating `Flags` is rejected instead of silently disabling, because that INI
 /// reads as an objective game while running none.
+/// Per-ship soccer values from the zone's settings packet, in the packet's
+/// own units: `SoccerBallProximity` (pixels), `SoccerBallSpeed` (pixels per
+/// 10 s, as weapon speeds), `SoccerBallFriction` (per-tick friction step) and
+/// `SoccerThrowTime` (centiseconds before a carried ball is thrown).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SoccerShipSettings {
+    pub(crate) proximity: [u16; 8],
+    pub(crate) speed: [u16; 8],
+    pub(crate) friction: [u16; 8],
+    pub(crate) throw_time: [u16; 8],
+}
+
+/// The zone's objectives: carry flags from the server-only `[Objective]`
+/// section, and soccer from `[Soccer]` in zones that play teams.
 pub(super) fn server_objective_profile(
+    text: &str,
+    flag_collision_radii: [u16; 8],
+    soccer_ships: SoccerShipSettings,
+) -> Result<ServerObjectiveProfile, String> {
+    let flags = server_flag_objective_profile(text, flag_collision_radii)?.flags;
+    let powerballs = server_soccer_profile(&IniSettings::parse(text)?, soccer_ships)?;
+    Ok(ServerObjectiveProfile { flags, powerballs })
+}
+
+/// Soccer for a team zone (`[Team] DesiredTeams` of 2 or more) whose
+/// `[Soccer] BallCount` is positive. Free-for-all zones never play soccer.
+///
+/// - `Mode`, `CapturePoints`, `WinBy`, `PassDelay`, `Reward` and `SendTime`
+///   keep their Continuum meanings; a negative `Reward` is a flat award per
+///   goal to each member of the scoring team.
+/// - `DisableWallPass=1` stops pickups through walls.
+/// - The ball spawns within `SpawnRadius` tiles of `SpawnX`,`SpawnY`
+///   (ASSS's keys; 512, 512 and 20 when absent) and respawns there at once
+///   after a goal, as ASSS does with its default `GoalDelay` of 0.
+fn server_soccer_profile(
+    settings: &IniSettings,
+    ships: SoccerShipSettings,
+) -> Result<ServerPowerballProfile, String> {
+    let teams = settings.optional("Team", "DesiredTeams").unwrap_or(0);
+    let balls = settings.optional("Soccer", "BallCount").unwrap_or(0);
+    if teams < 2 || balls <= 0 {
+        return Ok(ServerPowerballProfile::Disabled);
+    }
+    let count = u8::try_from(balls).map_err(|_| format!("Soccer:BallCount {balls} too large"))?;
+    let tile = |key: &str, default: i64| -> Result<u16, String> {
+        let value = settings.optional("Soccer", key).unwrap_or(default);
+        u16::try_from(value)
+            .ok()
+            .filter(|&value| value < 1024)
+            .ok_or_else(|| format!("arena setting Soccer:{key} must be 0..=1023, got {value}"))
+    };
+    let spawn = ObjectiveSpawnArea {
+        x: tile("SpawnX", 512)?,
+        y: tile("SpawnY", 512)?,
+        radius: tile("SpawnRadius", 20)?,
+    };
+    let signed = |key: &str| -> Result<i32, String> {
+        let value = settings.optional("Soccer", key).unwrap_or(0);
+        i32::try_from(value).map_err(|_| format!("arena setting Soccer:{key} out of range"))
+    };
+    let clamp_i16 = |value: u16| value.min(i16::MAX as u16) as i16;
+    ServerPowerballProfile::validate(
+        count,
+        Some(PowerballProfileSettings {
+            spawns: vec![spawn],
+            send_cadence_ticks: settings
+                .optional("Soccer", "SendTime")
+                .unwrap_or(100)
+                .clamp(25, 500) as u16,
+            goal_delay_ticks: settings.optional("Soccer", "GoalDelay").unwrap_or(0).max(0) as u32,
+            reward: signed("Reward")?,
+            win_by: settings.optional("Soccer", "WinBy").unwrap_or(0).max(0) as u32,
+            team_limits: ObjectiveTeamLimits::default(),
+            policy: PowerballPolicy {
+                pickup_radius_pixels: ships.proximity.map(|radius| radius.max(1)),
+                pass_delay_ticks: settings.optional("Soccer", "PassDelay").unwrap_or(0).max(0)
+                    as u32,
+                carry_timeout_ticks: ships.throw_time.map(u32::from),
+                throw_speed: ships.speed.map(clamp_i16),
+                friction_delta: ships.friction.map(clamp_i16),
+                require_line_of_sight: settings.optional("Soccer", "DisableWallPass") == Some(1),
+                bounce: settings.optional("Soccer", "BallBounce").unwrap_or(1) != 0,
+                soccer_mode: settings.optional("Soccer", "Mode").unwrap_or(0).clamp(0, 6) as u8,
+                capture_points: signed("CapturePoints")?,
+                death_scores_goal: settings.optional("Soccer", "AllowGoalByDeath") == Some(1),
+                killer_ignore_pass_delay_ticks: 0,
+                new_game_delay_ticks: 0,
+            },
+        }),
+    )
+    .map_err(|error| format!("Soccer profile is invalid: {error}"))
+}
+
+fn server_flag_objective_profile(
     text: &str,
     flag_collision_radii: [u16; 8],
 ) -> Result<ServerObjectiveProfile, String> {
@@ -506,9 +668,12 @@ fn write_ship(
         );
     }
 
+    // BombThrust is signed: a negative value pushes the ship forward when it
+    // fires a bomb, as zones such as 43rd Parallel's Lancaster used.
     for (field_offset, key) in [
         (8, "Gravity"),
         (10, "GravityTopSpeed"),
+        (72, "BombThrust"),
         (76, "TurretThrustPenalty"),
         (78, "TurretSpeedPenalty"),
     ] {
@@ -549,7 +714,6 @@ fn write_ship(
         (66, "UpgradeRecharge"),
         (68, "UpgradeEnergy"),
         (70, "AfterburnerEnergy"),
-        (72, "BombThrust"),
         (74, "BurstSpeed"),
         (80, "BulletFireDelay"),
         (82, "MultiFireDelay"),
@@ -664,6 +828,96 @@ mod tests {
     }
 
     #[test]
+    fn only_team_zones_with_a_ball_play_soccer() {
+        let ships = SoccerShipSettings {
+            proximity: [64; 8],
+            speed: [2500; 8],
+            friction: [12; 8],
+            throw_time: [6000; 8],
+        };
+        let chaos = server_objective_profile(
+            include_str!("../../../../assets/zones/chaos-zone/arena.conf"),
+            [16; 8],
+            ships,
+        )
+        .unwrap();
+        assert!(chaos.is_disabled());
+        let seventeenth = server_objective_profile(
+            include_str!("../../../../assets/zones/17th-parallel/arena.conf"),
+            [16; 8],
+            ships,
+        )
+        .unwrap();
+        assert_eq!(seventeenth.flags.count(), 0, "no carry-flag game");
+        let ServerPowerballProfile::Enabled(soccer) = seventeenth.powerballs else {
+            panic!("17th Parallel plays soccer");
+        };
+        assert_eq!(soccer.count(), 1);
+        assert_eq!(soccer.spawns[0].x, 512);
+        assert_eq!(soccer.reward, -5000);
+        assert_eq!(soccer.policy.soccer_mode, 1);
+        assert_eq!(soccer.policy.capture_points, 0);
+        assert_eq!(soccer.policy.pass_delay_ticks, 20);
+        assert_eq!(soccer.policy.pickup_radius_pixels, [64; 8]);
+        assert_eq!(soccer.policy.throw_speed, [2500; 8]);
+        assert_eq!(soccer.policy.friction_delta, [12; 8]);
+        assert_eq!(soccer.policy.carry_timeout_ticks, [6000; 8]);
+        assert!(!soccer.policy.require_line_of_sight);
+        // The operator opt-in still gates carry flags but not team-zone soccer.
+        let gated = crate::objectives::gated_objective_profile(
+            false,
+            Some(&ServerObjectiveProfile {
+                flags: chaos.flags.clone(),
+                powerballs: ServerPowerballProfile::Enabled(soccer),
+            }),
+        );
+        assert_eq!(gated.powerballs.count(), 1);
+        assert_eq!(gated.flags.count(), 0);
+    }
+
+    #[test]
+    fn only_17th_parallel_plays_teams_with_turf_payouts() {
+        let chaos = server_team_settings(include_str!(
+            "../../../../assets/zones/chaos-zone/arena.conf"
+        ))
+        .unwrap();
+        assert_eq!(chaos.teams, 0);
+        let extreme = server_team_settings(super::super::EXTREME_ARENA_SETTINGS_TEXT).unwrap();
+        assert_eq!(extreme.teams, 0);
+        let seventeenth = server_team_settings(include_str!(
+            "../../../../assets/zones/17th-parallel/arena.conf"
+        ))
+        .unwrap();
+        assert_eq!(seventeenth.teams, 2);
+        assert_eq!(seventeenth.carry_flags, Some(0));
+        let territory = seventeenth.territory.unwrap();
+        assert_eq!((territory.delay_ticks, territory.min_players), (6000, 2));
+        assert_eq!(territory.base_flags, 1);
+        let periodic = seventeenth.periodic.unwrap();
+        assert_eq!((periodic.delay_ticks, periodic.points), (6000, 43));
+        assert!(server_team_settings("[Team]\nDesiredTeams=9\n").is_err());
+    }
+
+    #[test]
+    fn only_17th_parallel_hides_concealed_players_from_spectators() {
+        let rules = |text: &str| {
+            server_team_settings(text)
+                .unwrap()
+                .into_rules(vec![], vec![], &[])
+                .spectator_hide_concealed
+        };
+        assert!(!rules(include_str!(
+            "../../../../assets/zones/chaos-zone/arena.conf"
+        )));
+        assert!(!rules(super::super::EXTREME_ARENA_SETTINGS_TEXT));
+        assert!(rules(include_str!(
+            "../../../../assets/zones/17th-parallel/arena.conf"
+        )));
+        // A free-for-all zone can set it too.
+        assert!(rules("[Spectator]\nHideConcealed=1\n"));
+    }
+
+    #[test]
     fn server_brick_span_is_independent_from_packet_team_max_mines() {
         assert_eq!(
             server_brick_span("[Brick]\nBrickSpan=10\n[Mine]\nTeamMaxMines=231\n").unwrap(),
@@ -678,7 +932,7 @@ mod tests {
         // profile makes the embedded zone panic at boot.
         let text = "[Objective]\nFlags=0\nFlagSpawnX=512\nFlagSpawnY=512\nFlagWinMode=1\n";
         assert!(
-            server_objective_profile(text, [16; 8])
+            server_objective_profile(text, [16; 8], SoccerShipSettings::default())
                 .expect("Flags=0 must disable objectives, not fail the zone")
                 .is_disabled()
         );
@@ -686,9 +940,12 @@ mod tests {
 
     #[test]
     fn objective_rules_without_a_flag_count_are_rejected_not_silently_disabled() {
-        let error =
-            server_objective_profile("[Objective]\nFlagSpawnY=512\nFlagWinMode=1\n", [16; 8])
-                .expect_err("an authored [Objective] section must state Objective:Flags");
+        let error = server_objective_profile(
+            "[Objective]\nFlagSpawnY=512\nFlagWinMode=1\n",
+            [16; 8],
+            SoccerShipSettings::default(),
+        )
+        .expect_err("an authored [Objective] section must state Objective:Flags");
         assert!(
             error.contains("must state Objective:Flags"),
             "unexpected rejection: {error}"
@@ -698,9 +955,13 @@ mod tests {
     #[test]
     fn absent_objective_section_keeps_the_disabled_profile() {
         assert!(
-            server_objective_profile("[Team]\nMaxPlayers=32\n", [16; 8])
-                .expect("a zone without the section is valid")
-                .is_disabled()
+            server_objective_profile(
+                "[Team]\nMaxPlayers=32\n",
+                [16; 8],
+                SoccerShipSettings::default()
+            )
+            .expect("a zone without the section is valid")
+            .is_disabled()
         );
     }
 
@@ -715,6 +976,58 @@ mod tests {
         );
 
         assert_eq!((visibility >> 3) & 0xff, 255);
+    }
+
+    #[test]
+    fn maxed_loadout_keeps_bouncing_bullets_unless_a_zone_opts_out() {
+        assert!(server_maxed_loadout_bouncing(super::super::EXTREME_ARENA_SETTINGS_TEXT).unwrap());
+        assert!(
+            server_maxed_loadout_bouncing(include_str!(
+                "../../../../assets/zones/chaos-zone/arena.conf"
+            ))
+            .unwrap()
+        );
+        assert!(
+            !server_maxed_loadout_bouncing(include_str!(
+                "../../../../assets/zones/17th-parallel/arena.conf"
+            ))
+            .unwrap(),
+            "17th Parallel earns bouncing bullets as greens"
+        );
+        assert!(server_maxed_loadout_bouncing("[MaxedLoadout]\nBouncingBullets=1\n").unwrap());
+        assert!(server_maxed_loadout_bouncing("[MaxedLoadout]\nBouncingBullets=2\n").is_err());
+    }
+
+    #[test]
+    fn negative_bomb_thrust_is_a_signed_forward_push() {
+        let bomb_thrust = |packet: &[u8]| {
+            i16::from_le_bytes(
+                packet[CONTINUUM_SHIP_SETTINGS_OFFSET + 72..CONTINUUM_SHIP_SETTINGS_OFFSET + 74]
+                    .try_into()
+                    .unwrap(),
+            )
+        };
+        let base = super::super::EXTREME_ARENA_SETTINGS_TEXT;
+        let start = base
+            .find("BombThrust=")
+            .expect("Warbird authors BombThrust");
+        let end = start + base[start..].find('\n').unwrap();
+        let with = |value: &str| format!("{}BombThrust={value}{}", &base[..start], &base[end..]);
+
+        assert_eq!(
+            bomb_thrust(&build_arena_settings_packet(&with("-1500")).unwrap()),
+            -1500
+        );
+        assert_eq!(
+            bomb_thrust(&build_arena_settings_packet(&with("1200")).unwrap()),
+            1200
+        );
+        for out_of_range in ["-32769", "32768", "40000"] {
+            assert!(
+                build_arena_settings_packet(&with(out_of_range)).is_err(),
+                "{out_of_range}"
+            );
+        }
     }
 
     #[test]

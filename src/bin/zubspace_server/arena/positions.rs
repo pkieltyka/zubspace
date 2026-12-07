@@ -4285,10 +4285,39 @@ fn objective_weapon_substitutes_ball_fire_with_policy(
     if !crate::objectives::player_carries_powerball(state, runtime) {
         return false;
     }
-    match continuum_weapon_type(weapon) {
-        1 | 2 => !allow_guns,
-        3 | 4 => !allow_bombs,
+    ball_carrier_weapon_forbidden(continuum_weapon_type(weapon), allow_guns, allow_bombs)
+}
+
+/// `Soccer:AllowGuns` and `Soccer:AllowBombs` for a ball carrier. One who may
+/// not shoot may not Burst either; one who may not bomb may not Repel or fire
+/// a Thor. A Decoy can't hurt anyone, so it stays.
+pub(crate) fn ball_carrier_weapon_forbidden(
+    weapon_type: u8,
+    allow_guns: bool,
+    allow_bombs: bool,
+) -> bool {
+    match weapon_type {
+        1 | 2 | 7 => !allow_guns,
+        3..=5 | 8 => !allow_bombs,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod ball_carrier_weapon_tests {
+    use super::ball_carrier_weapon_forbidden;
+
+    #[test]
+    fn a_carrier_without_guns_or_bombs_can_only_fly_and_decoy() {
+        let forbidden = |allow_guns, allow_bombs| {
+            (1..=8)
+                .filter(|weapon| ball_carrier_weapon_forbidden(*weapon, allow_guns, allow_bombs))
+                .collect::<Vec<u8>>()
+        };
+        assert_eq!(forbidden(false, false), [1, 2, 3, 4, 5, 7, 8]);
+        assert_eq!(forbidden(false, true), [1, 2, 7]);
+        assert_eq!(forbidden(true, false), [3, 4, 5, 8]);
+        assert!(forbidden(true, true).is_empty());
     }
 }
 
@@ -4967,6 +4996,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         ClientHandle {
             protocol_revision: 0,
+            news_sent_at: None,
             snapshot_holds: Default::default(),
             maxed_spawn_loadout: false, // This fixture tests the authored base movement model.
             spawn_idle: Default::default(),

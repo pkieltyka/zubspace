@@ -13,6 +13,11 @@ pub(crate) struct ArenaTuning {
     pub(crate) antiwarp_settle_seconds: f32,
     pub(crate) hide_flags_from_spectators: bool,
     pub(crate) no_xradar: bool,
+    /// Zubspace's `[Spectator] HideConcealed`: spectators cannot follow a
+    /// cloaked or stealthed player and get no X-Radar. The Continuum settings
+    /// packet cannot carry it, so the client reads it from its own copy of
+    /// the zone's settings file.
+    pub(crate) spectator_hide_concealed: bool,
     pub(crate) door_delay_seconds: f32,
     pub(crate) door_mode: i16,
     pub(crate) prize_weights: [u8; CONTINUUM_PRIZE_WEIGHT_COUNT],
@@ -93,6 +98,7 @@ impl ArenaTuning {
             antiwarp_settle_seconds: 0.0,
             hide_flags_from_spectators: false,
             no_xradar: false,
+            spectator_hide_concealed: false,
             door_delay_seconds: DOOR_CYCLE_INTERVAL,
             // Default to Continuum's "weighted random" door mode (-1) which
             // is supported by the reference game. The previous LOCAL_INCREMENT
@@ -183,6 +189,7 @@ impl ArenaTuning {
             antiwarp_settle_seconds: ticks_to_seconds(settings.antiwarp_settle_delay as u16),
             hide_flags_from_spectators: settings.hide_flags,
             no_xradar: settings.no_xradar,
+            spectator_hide_concealed: false,
             door_delay_seconds: ticks_to_seconds_i16(settings.door_delay.max(1)),
             door_mode: settings.door_mode,
             prize_weights: settings.prize_weights,

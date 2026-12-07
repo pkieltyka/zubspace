@@ -2467,14 +2467,17 @@ async function main() {
     } : null;
     actor.presentationState = (startedAt = 0, includePacketAudit = false) =>
       captureBotPresentationState(actor, orderedBotIds, startedAt, includePacketAudit);
-    await firefoxKeyDown(firefox, "Space");
-    await waitUntil("Firefox held-Space roster contains both bots", async () => {
+    // Space toggles the list: press once to open it and once more to close it.
+    await holdFirefoxKeys(firefox, ["Space"], 60);
+    await waitUntil("Firefox toggled roster contains both bots", async () => {
       const metrics = (await firefoxMetricsState(firefox)).uiMetrics || {};
       return metrics.scoreboardVisible === true && orderedBotIds.every((id) =>
         (metrics.scoreboardPlayerIds || []).includes(id)
       );
     }, 5_000);
-    await firefoxKeyUp(firefox, "Space");
+    await holdFirefoxKeys(firefox, ["Space"], 60);
+    await waitUntil("Firefox toggled roster closes before combat", async () =>
+      (await firefoxMetricsState(firefox)).uiMetrics?.scoreboardVisible === false, 5_000);
 
     const feelEncounter = arena === "chaos-zone" ? await approachLiveBotEncounter({
       actor, server, botIds: orderedBotIds, requireEveryBot: true, allowSafeSource: true,
@@ -3458,7 +3461,7 @@ async function main() {
     if (botToFirefox.length === 0) {
       throw new Error("Firefox received no server-authoritative bot damage");
     }
-    await firefoxKeyDown(firefox, "Space");
+    await holdFirefoxKeys(firefox, ["Space"], 60);
     await waitUntil("Firefox scoreboard presents every proved bot kill", async () => {
       const metrics = (await firefoxMetricsState(firefox)).uiMetrics || {};
       return metrics.scoreboardVisible === true &&

@@ -27,12 +27,12 @@ mod soccer;
 mod turrets;
 
 pub(crate) use actions::{
-    legacy_flag_claim_packets, legacy_flag_drop_packets, mutation_packets,
-    objective_action_rejection_packets, objective_action_rejection_packets_for_registry,
-    objective_participants, objective_player, objective_state_replay_packets,
-    player_lifecycle_packets, player_lifecycle_packets_for_context,
+    carried_powerball_refresh_packets, legacy_flag_claim_packets, legacy_flag_drop_packets,
+    mutation_packets, objective_action_rejection_packets,
+    objective_action_rejection_packets_for_registry, objective_participants, objective_player,
+    objective_state_replay_packets, player_lifecycle_packets, player_lifecycle_packets_for_context,
     process_reliable_objective_head, relay_objective_action_at_delivery,
-    step_server_bot_objectives, sync_player_flag_counts,
+    step_server_bot_objectives, sync_player_flag_counts, withhold_goal_points,
 };
 #[cfg(test)]
 pub(crate) use actions::{
@@ -47,12 +47,12 @@ pub(crate) use bricks::{
 #[cfg(test)]
 pub(crate) use bricks::{relay_drop_brick, relay_drop_brick_at_tick};
 pub(crate) use engine::{
-    FlagDropTile, ObjectiveLifecycleReason, ObjectiveMutation, evaluate_flag_win,
+    FlagDropTile, ObjectiveAward, ObjectiveLifecycleReason, ObjectiveMutation, evaluate_flag_win,
     initialize_objectives, score_powerball_goal, step_objective_deadlines, step_powerball_motion,
 };
 #[cfg(test)]
 pub(crate) use engine::{
-    ObjectiveAward, ObjectiveMutationError, ObjectiveParticipant, ObjectivePlayer,
+    ObjectiveMutationError, ObjectiveParticipant, ObjectivePlayer,
     apply_player_objective_lifecycle, authenticate_objective_action, ball_spawn_wire_position,
     claim_flag, fire_powerball, flag_drop_tile_near, flag_spawn_tile, pickup_powerball,
     powerball_game_winner, simulate_powerball_step,
@@ -63,11 +63,11 @@ pub(crate) use flags::current_flag_packets;
 pub(crate) use flags::{current_flag_packets_for_state, relay_drop_flags, relay_flag_request};
 #[cfg(test)]
 pub(crate) use packets::{
-    BRICK_DROPPED, FLAG_POSITION, POWERBALL_POSITION, destroy_turret_link, flag_claim_packet,
-    flag_position_packet,
+    BRICK_DROPPED, FLAG_POSITION, POWERBALL_POSITION, destroy_turret_link, flag_position_packet,
 };
 pub(crate) use packets::{
-    clear_bricks_packet, create_turret_link, drop_flag_packet, powerball_removal_packet,
+    clear_bricks_packet, create_turret_link, drop_flag_packet, flag_claim_packet,
+    powerball_removal_packet,
 };
 pub(crate) use powerballs::{
     current_powerball_packets_for_state, player_carries_powerball, relay_ball_fire,
@@ -76,13 +76,11 @@ pub(crate) use powerballs::{
 pub(crate) use profile::{
     FlagDropBehavior, FlagPolicy, FlagProfileSettings, FlagRewardSplit, FlagWinMode,
     MAX_SERVER_FLAGS, MAX_WRAP_SAFE_OBJECTIVE_DELAY_TICKS, ObjectiveSpawnArea, ObjectiveTeamLimits,
-    ServerFlagProfile, ServerObjectiveProfile, ServerPowerballProfile,
+    PowerballPolicy, PowerballProfileSettings, ServerFlagProfile, ServerObjectiveProfile,
+    ServerPowerballProfile,
 };
 #[cfg(test)]
-pub(crate) use profile::{
-    PowerballPolicy, PowerballProfileSettings, synthetic_flag_policy, synthetic_powerball_policy,
-    synthetic_profile,
-};
+pub(crate) use profile::{synthetic_flag_policy, synthetic_powerball_policy, synthetic_profile};
 
 /// Product gate for flag and powerball objectives.
 ///
@@ -92,6 +90,10 @@ pub(crate) use profile::{
 /// authors objectives runs the disabled profile; with it open, a zone that
 /// authors none still runs none. Kept separate from `ServerState` so the
 /// decision is unit-testable without an authored zone.
+///
+/// Soccer is the exception: it is built only for zones whose own files ask
+/// for teams and a ball (17th Parallel), as part of that zone's rules like its
+/// turf flags, so it runs without the opt-in.
 pub(crate) fn gated_objective_profile(
     enable_objectives: bool,
     authored: Option<&ServerObjectiveProfile>,
@@ -101,7 +103,12 @@ pub(crate) fn gated_objective_profile(
             .cloned()
             .unwrap_or_else(ServerObjectiveProfile::disabled)
     } else {
-        ServerObjectiveProfile::disabled()
+        ServerObjectiveProfile {
+            powerballs: authored
+                .map(|profile| profile.powerballs.clone())
+                .unwrap_or_default(),
+            ..ServerObjectiveProfile::disabled()
+        }
     }
 }
 #[cfg(test)]

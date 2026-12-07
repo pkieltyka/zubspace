@@ -383,6 +383,7 @@ mod tests {
                 killer_pickup_unlock_tick: None,
                 authoritative_unlock_provenance: true,
                 age_since_update: 0.0,
+                motion: Default::default(),
             },
         );
 
@@ -412,6 +413,7 @@ mod tests {
                 killer_pickup_unlock_tick: None,
                 authoritative_unlock_provenance: true,
                 age_since_update: 0.0,
+                motion: Default::default(),
             },
         );
 
@@ -446,6 +448,7 @@ mod tests {
                 killer_pickup_unlock_tick: None,
                 authoritative_unlock_provenance: true,
                 age_since_update: 0.0,
+                motion: Default::default(),
             },
         );
 

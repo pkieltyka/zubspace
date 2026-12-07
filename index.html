@@ -92,7 +92,7 @@
     <div id="loading-overlay">
       <canvas id="menu-stars" aria-hidden="true"></canvas>
       <main id="loading-panel">
-        <h1 id="loading-title" aria-label="ZUBSPACE"><span class="ascii-logo" aria-hidden="true">█████  █   █  ████    ████  ████    ███    ████  █████
+        <h1 id="loading-title" aria-label="ZUBSPACE"><span class="ascii-logo" aria-hidden="true"><img id="continuum-logo" src="js/zubspace_continuum_logo.svg" alt="" width="95" height="132" />█████  █   █  ████    ████  ████    ███    ████  █████
     █  █   █  █   █  █      █   █  █   █  █      █
    █   █   █  █   █  █      █   █  █   █  █      █
   █    █   █  ████    ███   ████   █████  █      ████
@@ -103,7 +103,10 @@
         <p id="arena-population" aria-live="polite">Establishing signal…</p>
         <form id="player-name-form" autocomplete="on">
           <label class="pilot-label" for="player-name-input">Player name</label>
-          <input id="player-name-input" name="nickname" maxlength="128" spellcheck="false" autocomplete="nickname" placeholder="Your player name" aria-describedby="loading-identity-text" />
+          <div class="player-name-row">
+            <input id="player-name-input" name="nickname" maxlength="128" spellcheck="false" autocomplete="nickname" placeholder="Your player name" aria-describedby="loading-identity-text" />
+            <button id="player-name-random" type="button" title="Fill in a random name">Random</button>
+          </div>
           <fieldset id="ship-selector">
             <legend class="pilot-label">Select your ship</legend>
             <div id="ship-options" role="radiogroup" aria-label="Starting ship"></div>
@@ -112,6 +115,11 @@
               <div><p class="ship-preview-number"></p><h2></h2><p class="ship-preview-description"></p></div>
             </aside>
           </fieldset>
+          <div id="zone-selector" hidden>
+            <span class="pilot-label" id="zone-selector-label">Zone</span>
+            <nav id="zone-links" aria-labelledby="zone-selector-label" aria-describedby="zone-selector-hint"></nav>
+            <p id="zone-selector-hint" hidden></p>
+          </div>
           <button id="player-name-submit" type="submit" disabled>Play</button>
         </form>
         <section id="mobile-join-message" hidden aria-labelledby="mobile-join-title">
@@ -124,13 +132,18 @@
       </main>
       <footer class="menu-bottom">
         <button id="controls-open" class="menu-controls" type="button" aria-label="Learn keyboard controls" aria-haspopup="dialog" aria-controls="controls-dialog" title="Keyboard controls"><span class="controls-launch-icon"><svg viewBox="0 0 24 18" width="22" height="17" fill="none" stroke="currentColor" aria-hidden="true"><rect x="1" y="1" width="22" height="16" rx="2"/><path d="M4 5h2m2 0h2m2 0h2m2 0h2M4 9h2m2 0h2m2 0h2m2 0h2M6 13h12"/></svg></span><span class="menu-controls-text"><span><kbd>WASD</kbd> to fly</span> <span><span class="controls-separator" aria-hidden="true">·</span> <kbd>,</kbd> for bullets</span> <span><span class="controls-separator" aria-hidden="true">·</span> <kbd>.</kbd> for bombs</span></span></button>
-        <div class="menu-meta"><span class="menu-secondary" id="menu-build">Development build</span><span aria-hidden="true">·</span><button id="credits-open" type="button" aria-haspopup="dialog" aria-controls="credits-dialog">Credits</button><span aria-hidden="true">·</span><a href="https://github.com/pkieltyka/zubspace" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a></div>
+        <div class="menu-meta"><span class="menu-secondary" id="menu-build">Development build</span><span aria-hidden="true">·</span><button id="credits-open" type="button" aria-haspopup="dialog" aria-controls="credits-dialog">Credits</button><span aria-hidden="true">·</span><a id="menu-source" href="https://github.com/pkieltyka/zubspace" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a></div>
       </footer>
       <dialog id="credits-dialog" aria-labelledby="credits-title">
         <header class="controls-header"><div><p class="controls-eyebrow">ZUBSPACE / ACKNOWLEDGMENTS</p><h2 id="credits-title">Credits</h2></div><button id="credits-close" type="button" aria-label="Close credits" autofocus>[ X ]</button></header>
         <section class="credits-section"><h3>To the original creators</h3><p>Inspired by the original <strong><a href="https://en.wikipedia.org/wiki/SubSpace_(video_game)" target="_blank" rel="noopener noreferrer">Subspace</a></strong> and <strong><a href="https://store.steampowered.com/app/352700/Subspace_Continuum/" target="_blank" rel="noopener noreferrer">Subspace Continuum</a></strong> — a favorite from the dial-up days.</p><p>Thank you to the original creators and the community who kept this classic space battler flying.</p></section>
         <section class="credits-section"><h3>Keep it flying</h3><p>zubspace is a community-minded remake for the browser. Pull requests, contributions, and mods are welcome. Built entirely with AI.</p><a class="credits-source" href="https://github.com/pkieltyka/zubspace" target="_blank" rel="noopener noreferrer">Explore the source on GitHub <span aria-hidden="true">↗</span></a></section>
       </dialog>
+      <section id="news-panel" role="dialog" aria-modal="false" aria-labelledby="news-title" hidden>
+        <header class="controls-header"><div><p class="controls-eyebrow">ZUBSPACE / ZONE NEWS</p><h2 id="news-title">Zone news</h2></div><button id="news-close" type="button" aria-label="Close zone news" tabindex="-1">[ X ]</button></header>
+        <pre id="news-text"></pre>
+        <p class="news-hint">Any key closes this and keeps playing. Esc menu <kbd>I</kbd> shows it again.</p>
+      </section>
       <dialog id="controls-dialog" data-layout="2" aria-labelledby="controls-title" aria-describedby="controls-description">
         <header class="controls-header"><div><p class="controls-eyebrow">ZUBSPACE / PILOT REFERENCE</p><h2 id="controls-title" tabindex="-1">Flight keyboard controls</h2></div><button id="controls-close" type="button" aria-label="Close keyboard controls" autofocus>[ X ]</button></header>
         <p id="controls-description">Your flight deck. We support Classic and Modern layouts, and both work at the same time: the arrow keys with X or CTRL for bullets, Z or TAB for bombs and Q to repel, or WASD with , . and /. The highlighted keys are all you need to get started.</p>
@@ -139,13 +152,93 @@
         <div id="controls-keyboard" class="keyboard-scroll" tabindex="0" role="region" aria-label="Keyboard diagram, scroll horizontally on small screens">
           <div class="flight-keyboard"><div class="main-keyboard">
 <div class="keyboard-row escape-row"><span class="flight-key " style="flex:1"><kbd>ESC</kbd><span class="key-label">Menu</span></span></div>
-<div class="keyboard-row"><span class="flight-key key-special" style="flex:1"><kbd>1</kbd><span class="control-icon" aria-hidden="true" style="background-position: -78px -72px"></span><span class="key-label">Burst</span></span><span class="flight-key key-special" style="flex:1"><kbd>2</kbd><span class="control-icon" aria-hidden="true" style="background-position: -182px -96px"></span><span class="key-label">Rocket</span></span><span class="flight-key key-special" style="flex:1"><kbd>3</kbd><span class="control-icon" aria-hidden="true" style="background-position: -104px -96px"></span><span class="key-label">Decoy</span></span><span class="flight-key key-special" style="flex:1"><kbd>4</kbd><span class="control-icon" aria-hidden="true" style="background-position: -156px -96px"></span><span class="key-label">Brick</span></span><span class="flight-key key-special" style="flex:1"><kbd>5</kbd><span class="control-icon" aria-hidden="true" style="background-position: -130px -96px"></span><span class="key-label">Thor</span></span><span class="flight-key key-special" style="flex:1"><kbd>6</kbd><span class="control-icon" aria-hidden="true" style="background-position: -130px -72px"></span><span class="key-label">Stealth</span></span><span class="flight-key key-special" style="flex:1"><kbd>7</kbd><span class="control-icon" aria-hidden="true" style="background-position: -182px -72px"></span><span class="key-label">Cloak</span></span><span class="flight-key key-special" style="flex:1"><kbd>8</kbd><span class="control-icon" aria-hidden="true" style="background-position: 0px -96px"></span><span class="key-label">X-radar</span></span><span class="flight-key key-special" style="flex:1"><kbd>9</kbd><span class="control-icon" aria-hidden="true" style="background-position: -52px -96px"></span><span class="key-label">Antiwarp</span></span><span class="flight-key key-special" style="flex:1"><kbd>0</kbd><span class="control-icon" aria-hidden="true" style="background-position: -26px -120px"></span><span class="key-label">Portal / use</span></span><span class="flight-key key-special" style="flex:1"><kbd>-</kbd><span class="key-label">Multifire</span></span><span class="flight-key  ghost-key" style="flex:1"><kbd>=</kbd></span><span class="flight-key  ghost-key" style="flex:2"><kbd>BACKSPACE</kbd></span></div>
+<div class="keyboard-row"><span class="flight-key key-special" style="flex:1"><kbd>1</kbd><span class="control-icon" aria-hidden="true" style="background-position: -78px -72px"></span><span class="key-label">Burst</span></span><span class="flight-key key-special" style="flex:1"><kbd>2</kbd><span class="control-icon" aria-hidden="true" style="background-position: -182px -96px"></span><span class="key-label">Rocket</span></span><span class="flight-key key-special" style="flex:1"><kbd>3</kbd><span class="control-icon" aria-hidden="true" style="background-position: -104px -96px"></span><span class="key-label">Decoy</span></span><span class="flight-key key-special" style="flex:1"><kbd>4</kbd><span class="control-icon" aria-hidden="true" style="background-position: -156px -96px"></span><span class="key-label">Brick</span></span><span class="flight-key key-special" style="flex:1"><kbd>5</kbd><span class="control-icon" aria-hidden="true" style="background-position: -130px -96px"></span><span class="key-label">Thor</span></span><span class="flight-key key-special" style="flex:1"><kbd>6</kbd><span class="control-icon" aria-hidden="true" style="background-position: -130px -72px"></span><span class="key-label">Stealth</span></span><span class="flight-key key-special" style="flex:1"><kbd>7</kbd><span class="control-icon" aria-hidden="true" style="background-position: -182px -72px"></span><span class="key-label">Cloak</span></span><span class="flight-key key-special" style="flex:1"><kbd>8</kbd><span class="control-icon" aria-hidden="true" style="background-position: 0px -96px"></span><span class="key-label">X-radar</span></span><span class="flight-key key-special" style="flex:1"><kbd>9</kbd><span class="control-icon" aria-hidden="true" style="background-position: -52px -96px"></span><span class="key-label">Antiwarp</span></span><span class="flight-key key-special" style="flex:1"><kbd>0</kbd><span class="control-icon" aria-hidden="true" style="background-position: -26px -120px"></span><span class="key-label">Portal / use</span></span><span class="flight-key key-special" style="flex:1"><kbd>-</kbd><span class="key-label">Multifire</span></span><span class="flight-key  ghost-key" style="flex:1"><kbd>=</kbd></span><span class="flight-key key-special" style="flex:2"><kbd>BACKSPACE</kbd><span class="key-label">Random warp</span></span></div>
 <div class="keyboard-row"><span class="flight-key key-green" style="flex:1.5" data-layout="1"><kbd>TAB</kbd><span class="control-icon" aria-hidden="true" style="background-position: 0px -48px"></span><span class="key-label">Bombs</span></span><span class="flight-key key-yellow" style="flex:1" data-layout="1"><kbd>Q</kbd><span class="control-icon" aria-hidden="true" style="background-position: -104px -72px"></span><span class="key-label">Repel</span></span><span class="flight-key key-green" style="flex:1" data-layout="2"><kbd>W</kbd><span class="key-glyph" aria-hidden="true">↑</span><span class="key-label">Thrust</span></span><span class="flight-key  ghost-key" style="flex:1"><kbd>E</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>R</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>T</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>Y</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>U</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>I</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>O</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>P</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>[</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>]</kbd></span><span class="flight-key  ghost-key" style="flex:1.5"><kbd>\</kbd></span></div>
 <div class="keyboard-row"><span class="flight-key  ghost-key" style="flex:1.8"><kbd>CAPS</kbd></span><span class="flight-key key-green" style="flex:1" data-layout="2"><kbd>A</kbd><span class="key-glyph" aria-hidden="true">←</span><span class="key-label">Turn left</span></span><span class="flight-key key-green" style="flex:1" data-layout="2"><kbd>S</kbd><span class="key-glyph" aria-hidden="true">↓</span><span class="key-label">Reverse</span></span><span class="flight-key key-green" style="flex:1" data-layout="2"><kbd>D</kbd><span class="key-glyph" aria-hidden="true">→</span><span class="key-label">Turn right</span></span><span class="flight-key  ghost-key" style="flex:1"><kbd>F</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>G</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>H</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>J</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>K</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>L</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>;</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>&#x27;</kbd></span><span class="flight-key " style="flex:2.2"><kbd>ENTER</kbd><span class="key-label">Chat</span></span></div>
 <div class="keyboard-row"><span class="flight-key key-yellow" style="flex:2.3"><kbd>SHIFT</kbd><span class="key-label">Afterburner</span></span><span class="flight-key key-green" style="flex:1" data-layout="1"><kbd>Z</kbd><span class="control-icon" aria-hidden="true" style="background-position: 0px -48px"></span><span class="key-label">Bombs</span></span><span class="flight-key key-green" style="flex:1" data-layout="1"><kbd>X</kbd><span class="control-icon" aria-hidden="true" style="background-position: 0px 0px"></span><span class="key-label">Bullets</span></span><span class="flight-key  ghost-key" style="flex:1"><kbd>C</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>V</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>B</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>N</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>M</kbd></span><span class="flight-key key-green" style="flex:1" data-layout="2"><kbd>,</kbd><span class="control-icon" aria-hidden="true" style="background-position: 0px 0px"></span><span class="key-label">Bullets</span></span><span class="flight-key key-green" style="flex:1" data-layout="2"><kbd>.</kbd><span class="control-icon" aria-hidden="true" style="background-position: 0px -48px"></span><span class="key-label">Bombs</span></span><span class="flight-key key-yellow" style="flex:1" data-layout="2"><kbd>/</kbd><span class="control-icon" aria-hidden="true" style="background-position: -104px -72px"></span><span class="key-label">Repel</span></span><span class="flight-key key-yellow" style="flex:2.7"><kbd>SHIFT</kbd><span class="key-label">Afterburner</span></span></div>
-<div class="keyboard-row"><span class="flight-key key-green" style="flex:1.5" data-layout="1"><kbd>CTRL</kbd><span class="control-icon" aria-hidden="true" style="background-position: 0px 0px"></span><span class="key-label">Bullets</span></span><span class="flight-key  ghost-key" style="flex:1"><kbd>WIN</kbd></span><span class="flight-key  ghost-key" style="flex:1.2"><kbd>ALT</kbd></span><span class="flight-key" style="flex:6.6"><kbd>SPACE</kbd><span class="key-label">Hold: player list</span></span><span class="flight-key  ghost-key" style="flex:1.2"><kbd>ALT</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>WIN</kbd></span><span class="flight-key key-green" style="flex:1.5" data-layout="1"><kbd>CTRL</kbd><span class="control-icon" aria-hidden="true" style="background-position: 0px 0px"></span><span class="key-label">Bullets</span></span></div>
+<div class="keyboard-row"><span class="flight-key key-green" style="flex:1.5" data-layout="1"><kbd>CTRL</kbd><span class="control-icon" aria-hidden="true" style="background-position: 0px 0px"></span><span class="key-label">Bullets</span></span><span class="flight-key  ghost-key" style="flex:1"><kbd>WIN</kbd></span><span class="flight-key  ghost-key" style="flex:1.2"><kbd>ALT</kbd></span><span class="flight-key" style="flex:6.6"><kbd>SPACE</kbd><span class="key-label">Player list on/off</span></span><span class="flight-key  ghost-key" style="flex:1.2"><kbd>ALT</kbd></span><span class="flight-key  ghost-key" style="flex:1"><kbd>WIN</kbd></span><span class="flight-key key-green" style="flex:1.5" data-layout="1"><kbd>CTRL</kbd><span class="control-icon" aria-hidden="true" style="background-position: 0px 0px"></span><span class="key-label">Bullets</span></span></div>
 </div><div class="arrow-keyboard"><p>FLIGHT</p><div class="arrow-top"><span class="flight-key key-green" style="flex:1" data-layout="1"><kbd>↑</kbd><span class="key-label">Thrust</span></span></div><div class="keyboard-row"><span class="flight-key key-green" style="flex:1" data-layout="1"><kbd>←</kbd><span class="key-label">Turn left</span></span><span class="flight-key key-green" style="flex:1" data-layout="1"><kbd>↓</kbd><span class="key-label">Reverse</span></span><span class="flight-key key-green" style="flex:1" data-layout="1"><kbd>→</kbd><span class="key-label">Turn right</span></span></div></div></div>
         </div>
+        <section class="more-shortcuts" aria-labelledby="more-shortcuts-title">
+          <h3 id="more-shortcuts-title">More shortcuts</h3>
+          <div class="shortcut-groups">
+            <section aria-labelledby="more-help">
+              <h4 id="more-help">Help</h4>
+              <dl>
+                <div><dt><kbd>F1</kbd></dt><dd>This guide, during play; Esc closes it. Also Esc then K</dd></div>
+              </dl>
+            </section>
+            <section aria-labelledby="more-weapons">
+              <h4 id="more-weapons">Weapons and items</h4>
+              <dl>
+                <div><dt><kbd><kbd>Shift</kbd>+<kbd>Tab</kbd></kbd> or <kbd><kbd>Shift</kbd>+<kbd>Z</kbd></kbd> or <kbd><kbd>Shift</kbd>+<kbd>.</kbd></kbd> or <kbd>M</kbd></dt><dd>Mine</dd></div>
+                <div><dt><kbd><kbd>Shift</kbd>+<kbd>Ctrl</kbd></kbd></dt><dd>Repel</dd></div>
+                <div><dt><kbd><kbd>Shift</kbd>+<kbd>Delete</kbd></kbd></dt><dd>Burst</dd></div>
+                <div><dt><kbd>Delete</kbd></dt><dd>Multifire on/off</dd></div>
+                <div><dt><kbd>F3</kbd> <kbd>F4</kbd> <kbd>F5</kbd> <kbd>F6</kbd></dt><dd>Rocket, Brick, Decoy, Thor</dd></div>
+                <div><dt>Numpad <kbd>0</kbd>–<kbd>9</kbd></dt><dd>Same as the number keys</dd></div>
+                <div><dt><kbd>Home</kbd> or <kbd><kbd>Shift</kbd>+<kbd>Home</kbd></kbd></dt><dd>Stealth, Cloak</dd></div>
+                <div><dt><kbd>End</kbd> or <kbd><kbd>Shift</kbd>+<kbd>End</kbd></kbd></dt><dd>X-Radar, Antiwarp</dd></div>
+                <div><dt><kbd><kbd>Shift</kbd>+<kbd>Insert</kbd></kbd></dt><dd>Place portal</dd></div>
+                <div><dt><kbd>Insert</kbd></dt><dd>Warp to your portal, or home (needs full energy). Shoots the ball while you carry it</dd></div>
+                <div><dt><kbd><kbd>Shift</kbd>+<kbd>0</kbd></kbd> or <kbd>Backspace</kbd></dt><dd>Random warp</dd></div>
+                <div><dt><kbd>F7</kbd></dt><dd>Attach to a teammate as a turret, or detach</dd></div>
+                <div><dt>Hold <kbd>Alt</kbd></dt><dd>Full map</dd></div>
+              </dl>
+            </section>
+            <section aria-labelledby="more-list">
+              <h4 id="more-list">Player list</h4>
+              <dl>
+                <div><dt><kbd>Space</kbd></dt><dd>Show or hide it</dd></div>
+                <div><dt><kbd>F2</kbd></dt><dd>Full table, or names and points</dd></div>
+                <div><dt><kbd>PgUp</kbd> <kbd>PgDn</kbd></dt><dd>Page through it</dd></div>
+                <div><dt><kbd><kbd>Shift</kbd>+<kbd>PgUp</kbd></kbd> <kbd><kbd>Shift</kbd>+<kbd>PgDn</kbd></kbd></dt><dd>One row fewer or more</dd></div>
+              </dl>
+            </section>
+            <section aria-labelledby="more-menu">
+              <h4 id="more-menu">Esc menu</h4>
+              <dl>
+                <div><dt><kbd>Esc</kbd> or <kbd>`</kbd></dt><dd>Open or close this menu; <kbd>`</kbd> keeps the browser in full screen</dd></div>
+                <div><dt><kbd>1</kbd>–<kbd>8</kbd></dt><dd>Change ship</dd></div>
+                <div><dt><kbd>S</kbd></dt><dd>Spectate</dd></div>
+                <div><dt><kbd>Q</kbd></dt><dd>Leave the zone</dd></div>
+                <div><dt><kbd>K</kbd></dt><dd>This guide</dd></div>
+                <div><dt><kbd>F</kbd></dt><dd>Fullscreen</dd></div>
+                <div><dt><kbd>T</kbd></dt><dd>Status display: icons or text</dd></div>
+                <div><dt><kbd>N</kbd></dt><dd>Ship names above or at lower right</dd></div>
+                <div><dt><kbd>I</kbd></dt><dd>Zone news</dd></div>
+              </dl>
+            </section>
+            <section aria-labelledby="more-spectating">
+              <h4 id="more-spectating">Spectating</h4>
+              <dl>
+                <div><dt>Click a name</dt><dd>Follow that player (player list open)</dd></div>
+                <div><dt><kbd>Ctrl</kbd> or <kbd>X</kbd> or <kbd>,</kbd></dt><dd>Follow the next player</dd></div>
+                <div><dt><kbd>Tab</kbd> or <kbd>Z</kbd> or <kbd>.</kbd></dt><dd>Follow the previous player</dd></div>
+                <div><dt>Arrows or WASD</dt><dd>Pan the camera; hold Shift to pan faster</dd></div>
+                <div><dt><kbd>Esc</kbd> then <kbd>1</kbd>–<kbd>8</kbd></dt><dd>Play again</dd></div>
+              </dl>
+            </section>
+            <section aria-labelledby="more-chat">
+              <h4 id="more-chat">Chat</h4>
+              <dl>
+                <div><dt><kbd>Enter</kbd></dt><dd>Type a message; Enter sends, Esc cancels</dd></div>
+                <div><dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Recall messages you sent</dd></div>
+                <div><dt><kbd>Tab</kbd></dt><dd>Complete a name after /p</dd></div>
+              </dl>
+            </section>
+            <section aria-labelledby="more-sound">
+              <h4 id="more-sound">Sound</h4>
+              <p>Type these in chat, 0 (off) to 10 (full). This browser remembers them for next time.</p>
+              <dl>
+                <div><dt><code>?sound 5</code></dt><dd>Game sounds</dd></div>
+                <div><dt><code>?music 5</code></dt><dd>Music</dd></div>
+                <div><dt><code>?chat 5</code></dt><dd>Chat message sounds</dd></div>
+                <div><dt><code>?voice 5</code></dt><dd>Voice clips</dd></div>
+              </dl>
+            </section>
+          </div>
+        </section>
         <footer class="controls-welcome-action"><button id="controls-ready" type="button" hidden>I’m ready to go</button></footer>
       </dialog>
       <div id="service-status" hidden>client: checking | server: checking</div>
@@ -212,6 +305,16 @@
           "Digit7",
           "Digit8",
           "Digit9",
+          "Numpad0",
+          "Numpad1",
+          "Numpad2",
+          "Numpad3",
+          "Numpad4",
+          "Numpad5",
+          "Numpad6",
+          "Numpad7",
+          "Numpad8",
+          "Numpad9",
 
           "ArrowLeft",
           "ArrowRight",
@@ -252,6 +355,7 @@
           "Escape",
           "Enter",
           "Backspace",
+          "F1",
           "F2",
           "F3",
           "F4",
@@ -278,6 +382,7 @@
           "PageUp",
           "PageDown",
           "Backspace",
+          "F1",
           "F2",
           "F3",
           "F4",
@@ -419,12 +524,15 @@
           },
           { capture: true },
         );
-        // Firefox opens Quick Find on "/" unless its keypress is cancelled.
-        // Cancelling it does not stop the canvas handler typing the character.
+        // Firefox opens Quick Find on "/" and its links-only variant on "'"
+        // unless the keypress is cancelled, which also takes keyboard focus
+        // from the game. Cancelling it does not stop the canvas handler
+        // typing the character.
+        const firefoxQuickFindCodes = new Set(["Slash", "Quote"]);
         window.addEventListener(
           "keypress",
           (event) => {
-            if (event.code === "Slash" && !window.zubspaceMenu?.active && !eventTargetIsEditable(event)) {
+            if (firefoxQuickFindCodes.has(event.code) && !window.zubspaceMenu?.active && !eventTargetIsEditable(event)) {
               event.preventDefault();
             }
           },
@@ -569,11 +677,12 @@
             // Only a server-declared team fixture permits the retained client
             // frequency protocol; ordinary/release servers always report FFA.
             const selectedArena = window.__zubspaceArena || (catalog && window.zubspaceResolveArenaSelection(catalog.zones, {
-              queryArena: window.zubspaceMenuZoneHint(new URLSearchParams(window.location.search)),
+              queryArena: window.zubspaceMenuStartingZone(new URLSearchParams(window.location.search), catalog.zones),
             }));
             const selected = catalog?.zones.find(zone => zone.id === selectedArena);
             window.__zubspaceTeamFixture = selected?.free_for_all === false;
             window.zubspaceMenu?.setPopulation(catalog ? { total_players: catalog.total, zones: catalog.zones } : null);
+            void window.zubspaceRefreshRemoteZoneCounts?.();
             render();
           }
 
@@ -605,14 +714,18 @@
           return validArenaId.test(candidate) ? candidate : null;
         }
 
-        function installArenaCatalog(zones) {
+        function installArenaCatalog(zones, remoteZones = menuRemoteZones) {
+          menuRemoteZones = remoteZones;
+          const remoteIds = new Set(remoteZones.map(zone => zone.id));
           const nextIds = new Set();
           const nextAliases = new Map();
-          const nextOptions = [];
+          const links = [];
           const selected = window.__zubspaceArena || window.zubspaceResolveArenaSelection(zones, {
-            queryArena: window.zubspaceMenuZoneHint(new URLSearchParams(window.location.search)),
+            queryArena: localStartingZone(zones, remoteIds),
           });
-          const visible = new Set(window.zubspaceMenuZoneChoices(zones, selected).map(zone => zone.id));
+          // A zone another instance hosts is linked there, never joined here.
+          const visible = new Set(window.zubspaceMenuZoneChoices(zones, selected)
+            .map(zone => zone.id).filter(id => !remoteIds.has(id)));
           for (const zone of zones) {
             nextIds.add(zone.id);
             nextAliases.set(zone.id.replace(/-/g, ""), zone.id);
@@ -621,20 +734,130 @@
               zone.id,
             );
             if (visible.has(zone.id)) {
-              const option = document.createElement("option");
-              option.value = zone.id;
-              option.textContent = zone.total_players === undefined ? zone.display_name :
+              const link = document.createElement("a");
+              link.className = "zone-link";
+              link.href = localZoneHref(zone.id);
+              link.dataset.zone = zone.id;
+              link.textContent = zone.total_players === undefined ? zone.display_name :
                 `${zone.display_name} (${zone.total_players})${zone.status === "standby" ? " — standby" : ""}`;
-              nextOptions.push(option);
+              if (zone.id === selected) link.setAttribute("aria-current", "true");
+              links.push(link);
             }
           }
-          const select = document.querySelector("#arena-select");
-          if (select) {
-            select.replaceChildren(...nextOptions);
-            select.value = selected;
+          // A zone another instance hosts is an ordinary link to that instance,
+          // or a grayed-out label while its server cannot be reached.
+          for (const zone of remoteZones) {
+            const destination = new URL(zone.url);
+            destination.searchParams.set("zone", zone.id);
+            if (remoteZonesDown.has(zone.id)) {
+              const label = document.createElement("span");
+              label.className = "zone-link zone-link-remote zone-link-down";
+              label.setAttribute("aria-disabled", "true");
+              label.title = `${destination.host} cannot be reached right now`;
+              label.textContent = `${zone.display_name} ↗ (offline)`;
+              links.push(label);
+              continue;
+            }
+            const link = document.createElement("a");
+            link.className = "zone-link zone-link-remote";
+            link.href = destination.href;
+            link.title = `Opens ${destination.host}`;
+            const count = remoteZoneCounts.get(zone.id);
+            link.textContent = `${zone.display_name} ↗${count === undefined ? "" : ` (${count})`}`;
+            links.push(link);
           }
+          document.querySelector("#zone-links")?.replaceChildren(...links);
           arenaIds = nextIds;
           arenaAliases = nextAliases;
+          menuZones = zones;
+          // Offer the picker only when there is a real choice.
+          const picker = document.querySelector("#zone-selector");
+          if (picker) picker.hidden = links.length < 2;
+          updateZoneHint();
+        }
+
+        // This page's link for a zone it plays: the same page with ?zone=.
+        function localZoneHref(id) {
+          const url = new URL(window.location.href);
+          url.searchParams.delete("arena");
+          url.searchParams.set("zone", id);
+          return `${url.pathname}${url.search}`;
+        }
+
+        // The zone the menu starts on, never one another instance hosts:
+        // a ?zone= link to a remote zone falls back to the zone this server plays.
+        function localStartingZone(zones, remoteIds = new Set(menuRemoteZones.map(zone => zone.id))) {
+          const start = window.zubspaceMenuStartingZone(new URLSearchParams(window.location.search), zones);
+          return remoteIds.has(start)
+            ? window.zubspaceMenuStartingZone(new URLSearchParams(), zones)
+            : start;
+        }
+
+        // Clicking a zone this server plays selects it for Play without a
+        // reload; modified clicks still open the link normally.
+        function selectZoneFromLink(event) {
+          const link = event.target.closest?.("a.zone-link[data-zone]");
+          if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          const selected = normalizedArenaId(link.dataset.zone) || "chaos-zone";
+          window.__zubspaceArena = selected;
+          writeStoredArena(selected);
+          for (const other of document.querySelectorAll("#zone-links a.zone-link[data-zone]")) {
+            if (other === link) other.setAttribute("aria-current", "true");
+            else other.removeAttribute("aria-current");
+          }
+          window.history.replaceState(null, "", link.getAttribute("href"));
+          updateZoneHint();
+          void warmSelectedZone();
+        }
+
+        let menuZones = [];
+        let menuRemoteZones = [];
+        // Live counts read from each remote instance's public API, when declared.
+        const remoteZoneCounts = new Map();
+        // Remote zones whose server_url did not answer on the last check. A zone
+        // without server_url cannot be checked and always stays a link.
+        const remoteZonesDown = new Set();
+        // The population poll runs in its own scope.
+        window.zubspaceRefreshRemoteZoneCounts = () => refreshRemoteZoneCounts();
+        async function refreshRemoteZoneCounts() {
+          await Promise.all(menuRemoteZones.filter(zone => zone.server_url).map(async (zone) => {
+            const controller = new AbortController();
+            const timeout = window.setTimeout(() => controller.abort(), 1500);
+            try {
+              const response = await fetch(`${zone.server_url}/v1/zones/${encodeURIComponent(zone.id)}`,
+                { cache: "no-store", signal: controller.signal });
+              const status = response.ok ? await response.json() : null;
+              const count = status?.total_players;
+              if (status?.id === zone.id && Number.isSafeInteger(count) && count >= 0 && count <= 500) {
+                remoteZoneCounts.set(zone.id, count);
+                remoteZonesDown.delete(zone.id);
+              } else {
+                // Answered, but not with this zone: that instance does not offer it.
+                remoteZoneCounts.delete(zone.id);
+                remoteZonesDown.add(zone.id);
+              }
+            } catch {
+              remoteZoneCounts.delete(zone.id);
+              remoteZonesDown.add(zone.id);
+            } finally {
+              window.clearTimeout(timeout);
+            }
+          }));
+          if (menuZones.length) installArenaCatalog(menuZones);
+        }
+        // One server process runs one zone at a time and switches only while
+        // no one is playing, so say so before a join would be refused.
+        function updateZoneHint() {
+          const hint = document.querySelector("#zone-selector-hint");
+          if (!hint) return;
+          const chosen = menuZones.find(zone => zone.id === window.__zubspaceArena);
+          const open = menuZones.find(zone => zone.status === "open");
+          const waiting = chosen && open && chosen.status === "standby";
+          hint.hidden = !waiting;
+          hint.textContent = waiting
+            ? `The server runs one zone at a time. ${chosen.display_name} opens when no one is playing ${open.display_name}.`
+            : "";
         }
 
         let arenaDiscoveryInFlight = null;
@@ -673,7 +896,7 @@
             // complete response. Replace the complete fallback identity table
             // at once so stale embedded aliases cannot conflict with a valid
             // disk override and no invalid prefix can become selectable.
-            installArenaCatalog(catalog.zones);
+            installArenaCatalog(catalog.zones, catalog.remoteZones);
             window.__zubspaceZoneCatalog = catalog.zones;
             window.__zubspaceZoneCatalogSource = "server";
             return catalog;
@@ -709,22 +932,17 @@
           const arena = window.zubspaceResolveArenaSelection(
             window.__zubspaceZoneCatalog,
             {
-              queryArena: window.zubspaceMenuZoneHint(new URLSearchParams(window.location.search)),
+              queryArena: localStartingZone(window.__zubspaceZoneCatalog),
               storedArena: "",
               fallbackArena: "chaos-zone",
             },
           );
           window.__zubspaceArena = arena;
           writeStoredArena(arena);
-          const select = document.querySelector("#arena-select");
-          if (select) {
-            select.value = arena;
-            select.addEventListener("change", () => {
-              const selected = normalizedArenaId(select.value) || "chaos-zone";
-              window.__zubspaceArena = selected;
-              writeStoredArena(selected);
-              void warmSelectedZone();
-            });
+          const links = document.querySelector("#zone-links");
+          if (links) {
+            if (menuZones.length) installArenaCatalog(menuZones);
+            links.addEventListener("click", selectZoneFromLink);
           }
           return arena;
         }
@@ -811,6 +1029,14 @@
             }
           }
           input.addEventListener("input", refresh);
+          // Random fills the field as if typed, so validation runs as usual.
+          const randomName = document.querySelector("#player-name-random");
+          randomName?.addEventListener("click", () => {
+            if (submitted) return;
+            input.value = window.zubspaceRandomPlayerName();
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.focus();
+          });
           refresh();
           return new Promise((resolve) => {
             function joinKey(event) {
@@ -4729,8 +4955,35 @@
           importObject.env.zub_frequency_changes_allowed = () => window.__zubspaceTeamFixture === true ? 1 : 0;
           importObject.env.zub_debug_mode = () => debugMode ? 1 : 0;
           importObject.env.zub_show_controls = () => window.zubspaceShowControls?.();
+          importObject.env.zub_show_news = (ptr, len, automatic) => {
+            try {
+              window.zubspaceShowNews?.(decoder.decode(heapBytes(ptr, len)), automatic !== 0);
+            } catch (error) {
+              console.error("zubspace zone news failed", error);
+            }
+          };
           importObject.env.zub_toggle_fullscreen = toggleGameFullscreen;
           importObject.env.zub_initial_ship = () => window.__zubspaceInitialShip ?? 0;
+          // Display preferences (text status, name position, player list) as
+          // small integers keyed by a numeric code; -1 means "never set".
+          const displayPreferencesKey = "zubspace.display.v1";
+          const readDisplayPreferences = () => {
+            try {
+              const saved = JSON.parse(localStorage.getItem(displayPreferencesKey) || "{}");
+              return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+            } catch { return {}; }
+          };
+          importObject.env.zub_pref_get = (code) => {
+            const value = readDisplayPreferences()[String(code)];
+            return Number.isSafeInteger(value) && value >= 0 && value <= 0xffff ? value : -1;
+          };
+          importObject.env.zub_pref_set = (code, value) => {
+            try {
+              const saved = readDisplayPreferences();
+              saved[String(code)] = value;
+              localStorage.setItem(displayPreferencesKey, JSON.stringify(saved));
+            } catch { /* Storage may be blocked; the choice lasts for this page. */ }
+          };
 
           importObject.env.zub_rtc_url = (ptr, len) => {
             try {
@@ -5257,6 +5510,19 @@
 
           importObject.env.zub_network_gameplay_clock_stalled = () =>
             state.clockStallEnabled ? 1 : 0;
+
+          // Sound volumes set with the ?sound-style commands, kept across
+          // visits: four bytes (effects, chat, voice, music), each 0-10.
+          importObject.env.zub_load_audio_volumes = () => {
+            try {
+              const text = localStorage.getItem("zubspace.audioVolumes");
+              const saved = /^[0-9]{1,10}$/.test(text || "") ? Number(text) : -1;
+              return saved >= 0 && saved <= 0x0a0a0a0a ? saved : -1;
+            } catch { return -1; }
+          };
+          importObject.env.zub_save_audio_volumes = packed => {
+            try { localStorage.setItem("zubspace.audioVolumes", String(packed >>> 0)); } catch { /* storage unavailable */ }
+          };
 
           importObject.env.zub_local_minutes_since_midnight = () => {
             const now = new Date();

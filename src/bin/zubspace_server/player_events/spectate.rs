@@ -48,10 +48,32 @@ fn spectate_request_allowed(
     if target_id == player_id {
         return false;
     }
-    state
-        .clients
-        .get(&target_id)
-        .is_some_and(|client| client.joined && client.alive && client.player.ship < 8)
+    let hide_concealed = state.zone_map().team_rules.spectator_hide_concealed;
+    state.clients.get(&target_id).is_some_and(|client| {
+        client.joined
+            && client.alive
+            && client.player.ship < 8
+            && followable(hide_concealed, last_status(client))
+    })
+}
+
+/// Whether a spectator may follow a player whose last accepted status bits
+/// are `status`: always, unless the zone sets `[Spectator] HideConcealed`
+/// and the player is cloaked or stealthed.
+fn followable(hide_concealed: bool, status: Option<u8>) -> bool {
+    !hide_concealed || status.is_none_or(|status| status & CONCEALED == 0)
+}
+
+const CONCEALED: u8 =
+    crate::authority::POSITION_STATUS_CLOAK | crate::authority::POSITION_STATUS_STEALTH;
+
+/// A player's status bits from their last accepted position.
+fn last_status(client: &crate::state::ClientHandle) -> Option<u8> {
+    client
+        .last_position
+        .as_deref()
+        .and_then(|position| position.get(13))
+        .copied()
 }
 
 fn update_observer_view(shared: &Arc<Mutex<ServerState>>, player_id: u16, bytes: &[u8]) {
@@ -63,6 +85,7 @@ fn update_observer_view(shared: &Arc<Mutex<ServerState>>, player_id: u16, bytes:
         return;
     };
     let limit = (crate::zone::MAP_TILES as f32) * crate::zone::TILE_SIZE_PX;
+    let hide_concealed = state.zone_map().team_rules.spectator_hide_concealed;
     if !viewer.joined
         || !viewer.snapshot_ready
         || viewer.player.ship != 8
@@ -95,6 +118,11 @@ fn update_observer_view(shared: &Arc<Mutex<ServerState>>, player_id: u16, bytes:
         .get(&view.target)
         .filter(|target| target.joined && target.player.ship < 8)
     {
+        // In a HideConcealed zone a spectator cannot anchor on a cloaked or
+        // stealthed player; the view stays where it was.
+        if !followable(hide_concealed, last_status(target)) {
+            return;
+        }
         target
             .last_position
             .clone()
@@ -104,6 +132,7 @@ fn update_observer_view(shared: &Arc<Mutex<ServerState>>, player_id: u16, bytes:
             .bots
             .iter()
             .find(|target| target.player.id == view.target && target.player.ship < 8)
+            .filter(|bot| followable(hide_concealed, Some(bot.position_status_bits())))
             .map(|bot| bot.large_position_packet())
     };
     let Some(anchor) = anchor else {
@@ -116,5 +145,24 @@ fn update_observer_view(shared: &Arc<Mutex<ServerState>>, player_id: u16, bytes:
     viewer.spectator_view_sequence = Some(view.sequence);
     if let Some(sequence) = view.next_input_sequence {
         viewer.spectator_next_input_sequence = Some(sequence);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::followable;
+    use crate::authority::{
+        POSITION_STATUS_CLOAK, POSITION_STATUS_STEALTH, POSITION_STATUS_XRADAR,
+    };
+
+    #[test]
+    fn hide_concealed_zones_refuse_to_follow_cloaked_or_stealthed_players() {
+        for status in [POSITION_STATUS_CLOAK, POSITION_STATUS_STEALTH] {
+            assert!(!followable(true, Some(status)));
+            assert!(followable(false, Some(status)), "other zones still follow");
+        }
+        assert!(followable(true, Some(POSITION_STATUS_XRADAR)));
+        assert!(followable(true, Some(0)));
+        assert!(followable(true, None), "no position yet");
     }
 }

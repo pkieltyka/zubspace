@@ -64,6 +64,7 @@ const required = [
   "/js/zubspace_ships.png",
   "/js/zubspace_icons.png",
   "/js/zubspace_share.png",
+  "/js/zubspace_continuum_logo.svg",
   "/assets/zones/chaos-zone/bdhadar.lvl",
 ];
 

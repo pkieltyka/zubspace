@@ -103,8 +103,10 @@ impl Game {
             self.notifications.len(),
             line_height,
         );
-        let x = origin.x;
-        let mut y = origin.y;
+        // Whole pixels, so nearest filtering keeps every column of each glyph.
+        let x = origin.x.round();
+        let mut y = origin.y.round();
+        let line_height = line_height.round();
         for notification in &self.notifications {
             let fade = (notification.ttl / 0.35).clamp(0.0, 1.0);
             let mut shadow = Color::from_rgba(0, 0, 0, 210);

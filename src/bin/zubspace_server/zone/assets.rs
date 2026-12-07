@@ -18,6 +18,8 @@ const EXTREME_NEWS_BYTES: &[u8] = b"Extreme\n";
 pub(super) struct ZoneDefinition {
     pub(super) id: &'static str,
     pub(super) display_name: &'static str,
+    /// Offered in the main menu's zone picker.
+    pub(super) listed: bool,
     pub(super) map_filename: &'static str,
     pub(super) map_bytes: &'static [u8],
     pub(super) news_filename: &'static str,
@@ -30,6 +32,7 @@ pub(super) const ZONE_DEFINITIONS: &[ZoneDefinition] = &[
     ZoneDefinition {
         id: CHAOS_ZONE_ID,
         display_name: "Chaos Zone",
+        listed: true,
         map_filename: SERVER_MAP_FILENAME,
         map_bytes: SERVER_MAP_BYTES,
         news_filename: SERVER_NEWS_FILENAME,
@@ -40,6 +43,7 @@ pub(super) const ZONE_DEFINITIONS: &[ZoneDefinition] = &[
     ZoneDefinition {
         id: EXTREME_ZONE_ID,
         display_name: "Extreme",
+        listed: false,
         map_filename: EXTREME_MAP_FILENAME,
         map_bytes: EXTREME_MAP_BYTES,
         news_filename: SERVER_NEWS_FILENAME,

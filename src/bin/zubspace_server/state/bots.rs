@@ -284,8 +284,9 @@ impl ServerBot {
                 crate::arena_settings::arena_ship_max_speed_pixels_per_second(ship);
             self.rotation_per_second =
                 crate::arena_settings::arena_ship_max_rotation_per_second(ship);
-            self.weapons =
-                WeaponInventory::maximized(super::client_runtime::weapon_inventory_tuning(ship));
+            self.weapons = crate::arena_settings::maxed_weapon_inventory(
+                super::client_runtime::weapon_inventory_tuning(ship),
+            );
             self.status =
                 StatusInventory::maximized(super::client_runtime::status_inventory_tuning(ship));
         }
@@ -645,7 +646,13 @@ impl ServerState {
                         .get(index % self.config.bot_ship_types.len().max(1))
                         .copied()
                         .unwrap_or(0),
-                    frequency: id,
+                    // Team zones alternate bots across teams; free-for-all
+                    // bots each keep their own frequency.
+                    frequency: if self.zone_map().team_rules.team_play() {
+                        index as u16 % u16::from(self.zone_map().team_rules.teams)
+                    } else {
+                        id
+                    },
                     assists: 0,
                     kill_points: 0,
                     flag_points: 0,

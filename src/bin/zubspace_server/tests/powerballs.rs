@@ -281,3 +281,39 @@ fn server_goal_position_validation_matches_reference_soccer_modes() {
         arena_soccer_mode()
     ));
 }
+
+#[test]
+fn a_carried_ball_reports_its_carrier_position_once_a_second() {
+    let state = Arc::new(Mutex::new(ServerState::default()));
+    let (tx, rx) = mpsc::channel();
+    let alpha = register_connection(&state, tx);
+    join_arena(&state, alpha, 0);
+    drain_available(&rx);
+    let runtime = state
+        .lock()
+        .expect("state")
+        .active_player_runtime_identity(alpha)
+        .expect("runtime");
+    install_ball(&state, PowerballState::Carried { carrier: runtime });
+    let mut locked = state.lock().expect("state");
+    locked.clients.get_mut(&alpha).unwrap().last_position =
+        crate::arena::large_position_from_client(
+            alpha,
+            &client_position_packet_with_sequence(1, 6000, 7000, 9),
+        );
+
+    // Far observers get no carrier position, so the ball itself must say
+    // where it is; otherwise they draw it at the map's top-left corner.
+    assert!(crate::objectives::carried_powerball_refresh_packets(&locked, 150).is_empty());
+    let packets = crate::objectives::carried_powerball_refresh_packets(&locked, 200);
+    assert_eq!(packets.len(), 1);
+    let update = crate::objective_protocol::ObjectiveStateUpdate::parse(&packets[0])
+        .expect("refresh parses");
+    assert_eq!(
+        update.state,
+        crate::objective_protocol::ObjectiveStateUpdate::STATE_CARRIED
+    );
+    assert_eq!((update.x, update.y), (6000, 7000));
+    assert_eq!(update.owner_id, Some(alpha));
+    assert_eq!(update.server_tick, 200);
+}

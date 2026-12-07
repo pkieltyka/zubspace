@@ -8,7 +8,6 @@ import { openChromeClient, startChrome, waitForChrome, waitForPlayersReady, rend
 import { parseServerDamageEvents } from "../../tools/server_events.mjs";
 import { readBulletFeedback } from "./bullet_feedback.mjs";
 import { createFocusedBrowserEvidence } from "./focused_browser_evidence.mjs";
-import { captureMenuFlight, assertMenuFlightIsolation } from "./menu_flight_evidence.mjs";
 
 const appRoot = path.resolve(repoRoot, process.env.ZUBSPACE_E2E_STATIC_ROOT || ".");
 async function main() {
@@ -40,28 +39,27 @@ async function main() {
     assert.equal(before.localGameplayState.menuVisible, false);
     assert.equal(before.chatActive, false);
     const damageStart = parseServerDamageEvents(server.logs).length;
-    let heldFlightEvidence = null;
-    await actor.keyDown("Space");
+    // Space toggles the player list, which stays up while flying and
+    // fighting. Open it, hold Ctrl underneath it, then close it with Ctrl
+    // still physically down: firing must continue across both toggles.
+    let listEvidence = null;
+    await actor.press("Space", 60);
     try {
-      await waitUntil("held Space list opens", async () => (await metrics(actor)).scoreboardVisible, 3000);
-      const heldBefore = await captureMenuFlight(actor);
-      await actor.keyDown("Control"); await actor.keyDown("ArrowUp");
+      await waitUntil("Space opens the player list", async () => (await metrics(actor)).scoreboardVisible, 3000);
+      await actor.keyDown("Control");
       await sleep(450);
       const held = await metrics(actor);
-      assert.equal(held.localGameplayState.inputBits, 0);
+      assert.equal(held.scoreboardVisible, true, "firing must not close the list");
       assert.equal(held.playerLifeSeq, before.playerLifeSeq);
-      heldFlightEvidence = assertMenuFlightIsolation(heldBefore,
-        await captureMenuFlight(actor, heldBefore.frame.renderOrdinal), "list");
-      assert.deepEqual(held.semanticInputCounts, before.semanticInputCounts);
-      assert.equal(parseServerDamageEvents(server.logs).length, damageStart);
       screenshots.held = await actor.screenshot();
-      await actor.keyUp("ArrowUp");
-      // Ctrl stays physically down across the layer boundary; this is normal
+      // Ctrl stays physically down across the toggle; this is normal
       // continuous fire, not another primary-fire press edge or key repeat.
-      await actor.keyUp("Space");
+      await actor.press("Space", 60);
+      await waitUntil("second Space closes the player list", async () => !(await metrics(actor)).scoreboardVisible, 3000);
+      listEvidence = { openedWithSpace: true, listStayedOpenWhileFiring: true, closedWithSpace: true };
       await sleep(650);
     } finally {
-      for (const key of ["Control", "ArrowUp", "Space"]) await actor.keyUp(key).catch(() => {});
+      await actor.keyUp("Control").catch(() => {});
     }
     let hits;
     await waitUntil("continuous Ctrl deals repeated authoritative damage", async () => {
@@ -87,10 +85,10 @@ async function main() {
     assert.equal(released.localGameplayState.inputBits, 0);
     screenshots.released = await peer.screenshot();
     console.log(JSON.stringify(await evidence.succeed({ ok: true, actorId, peerId,
-      heldListBlocksFlightAndWeapons: true, releaseSpaceKeepsCtrlHeld: true,
-      heldFlightEvidence,
+      listStaysOpenWhileFiring: true, spaceToggleKeepsCtrlHeld: true,
+      listEvidence,
       repeatedDamage: hits, weaponRecords: releasedCount, releaseStopsFire: true,
-      scope: "genuine held-Space/Up/Ctrl isolation, continued physical Ctrl across Space release, repeated damage in both clients and Ctrl-release stop" }, capture()), null, 2));
+      scope: "genuine Space toggle over held Ctrl, continued physical Ctrl across the closing toggle, repeated damage in both clients and Ctrl-release stop" }, capture()), null, 2));
   } catch (error) {
     const artifacts = await evidence.fail(error, capture());
     console.error(browserE2eFailureFooter(artifacts)); throw error;

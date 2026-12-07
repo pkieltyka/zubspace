@@ -1,7 +1,37 @@
 SERVER_CONFIG ?= config/zubspace_server.toml
+# One local instance per zone (see docs/deployment.md "Zones on other
+# instances"): `make start INSTANCE=17th-parallel` runs
+# config/zubspace_server.17th-parallel.toml with its own logs, beside the
+# default instance. INSTANCE=chaos (or chaos-zone) is the default instance,
+# the same as plain `make start`. `make stop` stops every local instance.
+INSTANCE ?=
+ifneq ($(filter-out chaos chaos-zone,$(strip $(INSTANCE))),)
+SERVER_CONFIG := config/zubspace_server.$(INSTANCE).toml
+$(if $(wildcard $(SERVER_CONFIG)),,$(error INSTANCE=$(INSTANCE) needs $(SERVER_CONFIG)))
+SERVER_LOG ?= /tmp/zubspace-server-$(INSTANCE).log
+STATIC_LOG ?= /tmp/zubspace-static-$(INSTANCE).log
+endif
+# `make start ZONE_SWITCHING=false` keeps the instance on its configured zone,
+# so a ?zone= link cannot switch an empty server to another zone. Switching
+# is allowed by default.
+ZONE_SWITCHING ?=
+# Firefox/Xvfb lanes ask for their tools with `nix-shell -p ... --run`. The
+# wrapper uses Nix when it is installed and otherwise runs the command with the
+# host's own tools (GECKODRIVER_BIN picks a geckodriver).
+NIX_SHELL ?= scripts/nix-shell-or-host
+ZONE_SWITCHING_OFF = $(filter false off no 0,$(ZONE_SWITCHING))
+SERVER_FLAGS ?= $(if $(ZONE_SWITCHING_OFF),--no-zone-switching,) $(SERVER_BIND_FLAG)
 ZUBSPACE_BUILD_COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null)
 export ZUBSPACE_BUILD_COMMIT
-STATIC_PORT ?= 7000
+# The game server's port comes from the config's `bind`; the static client
+# server pairs with it 2001 lower (9001 -> 7000, 9101 -> 7100). Either can be
+# set for one run: `make start SERVER_PORT=9500` binds the game server there
+# (passing --bind, which overrides the config) and moves the client to 7499;
+# `make start STATIC_PORT=8000` moves only the client.
+SERVER_PORT ?= $(or $(shell sed -n 's/^bind *= *"[^"]*:\([0-9][0-9]*\)".*/\1/p' $(SERVER_CONFIG) 2>/dev/null | head -1),9001)
+SERVER_BIND_HOST ?= $(or $(shell sed -n 's/^bind *= *"\([^"]*\):[0-9][0-9]*".*/\1/p' $(SERVER_CONFIG) 2>/dev/null | head -1),127.0.0.1)
+SERVER_BIND_FLAG = $(if $(filter command line environment,$(origin SERVER_PORT)),--bind $(SERVER_BIND_HOST):$(SERVER_PORT),)
+STATIC_PORT ?= $(shell expr $(SERVER_PORT) - 2001)
 STATIC_ROOT ?= .
 SERVER_LOG ?= /tmp/zubspace-server.log
 STATIC_LOG ?= /tmp/zubspace-static.log
@@ -11,8 +41,8 @@ PROM_COMPOSE = docker compose --project-name zubspace-prom --file etc/prom/compo
 ARENA ?= chaos-zone
 # Human-readable endpoint plus its query-string encoded form. Keep these in
 # sync when overriding the default local signaling address.
-RTC_OFFER_ENDPOINT ?= http://127.0.0.1:9001/v1/rtc/offer
-RTC_OFFER_URL ?= http%3A%2F%2F127.0.0.1%3A9001%2Fv1%2Frtc%2Foffer
+RTC_OFFER_ENDPOINT ?= http://127.0.0.1:$(SERVER_PORT)/v1/rtc/offer
+RTC_OFFER_URL ?= http%3A%2F%2F127.0.0.1%3A$(SERVER_PORT)%2Fv1%2Frtc%2Foffer
 WASM_TARGET ?= wasm32-unknown-unknown
 # Keep real-time browser development responsive while retaining dev symbols,
 # debug assertions, and overflow checks. Use 0 for unoptimized source stepping.
@@ -215,13 +245,13 @@ test-multiplayer-correctness: dev
 	$(MAKE) --no-print-directory test-e2e-combat
 
 run-server: build-server
-	target/debug/zubspace_server --config $(SERVER_CONFIG) --log-file /tmp/zubspace-server.log
+	target/debug/zubspace_server --config $(SERVER_CONFIG) $(SERVER_FLAGS) --log-file /tmp/zubspace-server.log
 
 run-client-server:
 	RTC_OFFER_ENDPOINT="$(RTC_OFFER_ENDPOINT)" node tools/dev_static_server.mjs $(STATIC_PORT) $(STATIC_ROOT)
 
 start-local: dev
-	@setsid target/debug/zubspace_server --config $(SERVER_CONFIG) > $(SERVER_LOG) 2>&1 &
+	@setsid target/debug/zubspace_server --config $(SERVER_CONFIG) $(SERVER_FLAGS) > $(SERVER_LOG) 2>&1 &
 	@RTC_OFFER_ENDPOINT="$(RTC_OFFER_ENDPOINT)" setsid node tools/dev_static_server.mjs $(STATIC_PORT) $(STATIC_ROOT) > $(STATIC_LOG) 2>&1 &
 	@echo "server log: $(SERVER_LOG)"
 	@echo "static log: $(STATIC_LOG)"
@@ -236,7 +266,7 @@ restart-local:
 # overflow checks) that the repo-root `index.html` loads, so the same game server
 # can be compared against the shipped client build.
 start-local-release: build-client-release build-server
-	@setsid target/debug/zubspace_server --config $(SERVER_CONFIG) > $(SERVER_LOG) 2>&1 &
+	@setsid target/debug/zubspace_server --config $(SERVER_CONFIG) $(SERVER_FLAGS) > $(SERVER_LOG) 2>&1 &
 	@RTC_OFFER_ENDPOINT="$(RTC_OFFER_ENDPOINT)" setsid node tools/dev_static_server.mjs $(STATIC_PORT) dist > $(STATIC_LOG) 2>&1 &
 	@echo "server log: $(SERVER_LOG)"
 	@echo "static log: $(STATIC_LOG)"
@@ -260,6 +290,7 @@ stop-server:
 	-@pkill -KILL -f '^([^ ]*/)?zubspace_server( |$$)' 2>/dev/null || true
 	-@pkill -KILL -f '^([^ ]*/)?node ([^ ]*/)?dev_static_server[.]mjs( |$$)' 2>/dev/null || true
 
+
 echo-client-link:
 	@echo
 	@echo "Open zubspace in your browser:"
@@ -267,17 +298,18 @@ echo-client-link:
 	@echo
 	@echo "Local game connection (no URL parameters required):"
 	@echo "  WebRTC offer: $(RTC_OFFER_ENDPOINT)"
-	@echo "  Arena:        $(ARENA)"
+	@echo "  Config:       $(SERVER_CONFIG)"
+	@echo "  Zone switching: $(if $(ZONE_SWITCHING_OFF),off,on)"
 	@echo
 
 smoke-real-server:
 	node tools/browser_real_server_smoke.mjs
 
 smoke-firefox-rtc:
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 xvfb-run -a -s "-screen 0 1440x1000x24" node tools/browser_firefox_rtc_smoke.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 xvfb-run -a -s "-screen 0 1440x1000x24" node tools/browser_firefox_rtc_smoke.mjs'
 
 smoke-mixed-rtc:
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 xvfb-run -a -s "-screen 0 1440x1000x24" node tools/browser_mixed_rtc_smoke.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 xvfb-run -a -s "-screen 0 1440x1000x24" node tools/browser_mixed_rtc_smoke.mjs'
 
 test-rtc-config:
 	node --test tests/rtc_udp_impairment.test.mjs
@@ -390,7 +422,7 @@ test-e2e-input-recovery: test-snapshot-parser build-server build-client
 	ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-input-recovery-$$(date +%s%N) ZUBSPACE_E2E_C2S_INPUT_RECOVERY=1 ZUBSPACE_E2E_HEADLESS=0 node tests/e2e/combat_replay.mjs
 
 test-e2e-firefox-input-recovery: test-snapshot-parser build-server build-client
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_FIREFOX_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-firefox-input-recovery-$$(date +%s%N) xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/firefox_input_recovery.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_FIREFOX_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-firefox-input-recovery-$$(date +%s%N) xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/firefox_input_recovery.mjs'
 
 test-e2e-movement-correction: test-snapshot-parser build-server build-client
 	ZUBSPACE_E2E_MOVEMENT_CORRECTION=1 ZUBSPACE_E2E_HEADLESS=0 node tests/e2e/combat_replay.mjs
@@ -412,18 +444,18 @@ test-e2e-warp-relocation: test-snapshot-parser build-server build-client
 
 test-e2e-wormhole-authority: test-snapshot-parser build-server build-client
 	ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-wormhole-authority-$$(date +%s%N) ZUBSPACE_E2E_WORMHOLE_AUTHORITY=1 ZUBSPACE_E2E_ARENA=wormhole-e2e ZUBSPACE_E2E_HEADLESS=0 node tests/e2e/combat_replay.mjs
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_WORMHOLE_AUTHORITY=1 ZUBSPACE_E2E_FIREFOX_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-wormhole-authority-firefox-$$(date +%s%N) xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/firefox_input_recovery.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_WORMHOLE_AUTHORITY=1 ZUBSPACE_E2E_FIREFOX_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-wormhole-authority-firefox-$$(date +%s%N) xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/firefox_input_recovery.mjs'
 
 test-e2e-chaos-route-replan: test-snapshot-parser build-server build-client
 	ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-chaos-route-replan-$$(date +%s%N) ZUBSPACE_E2E_CHAOS_ROUTE_REPLAN=1 ZUBSPACE_E2E_ARENA=chaos-replan ZUBSPACE_E2E_HEADLESS=0 node tests/e2e/combat_replay.mjs
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_CHAOS_ROUTE_REPLAN=1 ZUBSPACE_E2E_FIREFOX_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-chaos-route-replan-firefox-$$(date +%s%N) xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/firefox_input_recovery.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_CHAOS_ROUTE_REPLAN=1 ZUBSPACE_E2E_FIREFOX_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-chaos-route-replan-firefox-$$(date +%s%N) xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/firefox_input_recovery.mjs'
 
 test-e2e-prizes-phase1: test-snapshot-parser build-server build-client
 	ZUBSPACE_E2E_PRIZES_PHASE1=1 ZUBSPACE_E2E_HEADLESS=0 node tests/e2e/combat_replay.mjs
 
 .PHONY: test-e2e-firefox-safety-return
 test-e2e-firefox-safety-return: build-server build-client
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=2 ZUBSPACE_E2E_ARENA=extreme ZUBSPACE_E2E_JOIN_MIN_UPTIME_SECONDS=0 ZUBSPACE_E2E_SPAWN_LOADOUT=maximum ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_STATIC_LIFE_SEQ=2,3 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,3 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/firefox_safety_return.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=2 ZUBSPACE_E2E_ARENA=extreme ZUBSPACE_E2E_JOIN_MIN_UPTIME_SECONDS=0 ZUBSPACE_E2E_SPAWN_LOADOUT=maximum ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_STATIC_LIFE_SEQ=2,3 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,3 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/firefox_safety_return.mjs'
 
 test-e2e-negative-energy: test-snapshot-parser build-server build-client
 	ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-negative-energy-maximum-$$(date +%s%N) ZUBSPACE_E2E_NEGATIVE_ENERGY=1 ZUBSPACE_E2E_NEGATIVE_ENERGY_LOADOUT=maximum ZUBSPACE_E2E_ARENA=extreme ZUBSPACE_E2E_HEADLESS=0 node tests/e2e/combat_replay.mjs
@@ -444,10 +476,10 @@ test-e2e-special-weapons-extreme: test-snapshot-parser build-server build-client
 	ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-special-weapons-chrome-extreme-$$(date +%s%N) ZUBSPACE_SMOKE_LOG_LEVEL=info ZUBSPACE_E2E_ARENA=extreme ZUBSPACE_E2E_BROWSER_PAIR=chrome-chrome ZUBSPACE_E2E_HEADLESS=0 node tests/e2e/special_weapons.mjs
 
 test-e2e-special-weapons-firefox: test-snapshot-parser build-server build-client
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-special-weapons-firefox-chaos-$$(date +%s%N) ZUBSPACE_SMOKE_LOG_LEVEL=info ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_ARENA=chaos-zone ZUBSPACE_E2E_BROWSER_PAIR=chrome-firefox xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/special_weapons.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-special-weapons-firefox-chaos-$$(date +%s%N) ZUBSPACE_SMOKE_LOG_LEVEL=info ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_ARENA=chaos-zone ZUBSPACE_E2E_BROWSER_PAIR=chrome-firefox xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/special_weapons.mjs'
 
 test-e2e-special-weapons-firefox-extreme: test-snapshot-parser build-server build-client
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-special-weapons-firefox-extreme-$$(date +%s%N) ZUBSPACE_SMOKE_LOG_LEVEL=info ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_ARENA=extreme ZUBSPACE_E2E_BROWSER_PAIR=chrome-firefox xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/special_weapons.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-special-weapons-firefox-extreme-$$(date +%s%N) ZUBSPACE_SMOKE_LOG_LEVEL=info ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_ARENA=extreme ZUBSPACE_E2E_BROWSER_PAIR=chrome-firefox xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/special_weapons.mjs'
 
 test-e2e-stale-door: test-snapshot-parser build-server build-client
 	ZUBSPACE_E2E_STALE_DOOR=1 ZUBSPACE_E2E_HEADLESS=0 node tests/e2e/combat_replay.mjs
@@ -470,7 +502,7 @@ test-e2e-dynamic-zones: build-client build-server
 
 .PHONY: test-e2e-moving-peers
 test-e2e-moving-peers: build-client build-server
-	ZUBSPACE_SMOKE_LOG_LEVEL=$${ZUBSPACE_SMOKE_LOG_LEVEL:-info} ZUBSPACE_E2E_HEADLESS=0 nix-shell -p xorg-server --run 'node tests/e2e/moving_peer_load.mjs'
+	ZUBSPACE_SMOKE_LOG_LEVEL=$${ZUBSPACE_SMOKE_LOG_LEVEL:-info} ZUBSPACE_E2E_HEADLESS=0 $(NIX_SHELL) -p xorg-server --run 'node tests/e2e/moving_peer_load.mjs'
 
 # The same eight-peer/10-tick contract with ordinary browser graphics on a
 # desktop display. Assert real hardware WebGL AND hardware compositing for
@@ -492,7 +524,7 @@ test-e2e-bots: build-client build-server
 
 test-e2e-bots-firefox: build-client build-server
 	# Match Chrome: moving collision lives, followed by real hostile counterfire.
-	ZUBSPACE_E2E_BOT_SPAWN_FIXTURE=central ZUBSPACE_SMOKE_BOT_COUNT=2 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,2 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
+	ZUBSPACE_E2E_BOT_SPAWN_FIXTURE=central ZUBSPACE_SMOKE_BOT_COUNT=2 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,2 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 $(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
 
 test-e2e-active-projectile-recovery: build-client build-server
 	ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-active-projectile-recovery-$$(date +%s%N) ZUBSPACE_E2E_ACTIVE_PROJECTILE_IMPAIRMENT=1 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=chaos-zone node tests/e2e/bot_authority.mjs
@@ -505,8 +537,8 @@ test-e2e-immediate-quality: test-e2e-qa-trace test-e2e-immediate-startup-lifecyc
 test-e2e-immediate-startup-lifecycle: test-snapshot-parser build-client build-server
 	ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=chrome ZUBSPACE_E2E_ARENA=chaos-zone ZUBSPACE_E2E_CYCLES=10 node tests/e2e/startup_lifecycle_matrix.mjs
 	ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=chrome ZUBSPACE_E2E_ARENA=extreme ZUBSPACE_E2E_CYCLES=10 node tests/e2e/startup_lifecycle_matrix.mjs
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=chaos-zone ZUBSPACE_E2E_CYCLES=10 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/startup_lifecycle_matrix.mjs'
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=extreme ZUBSPACE_E2E_CYCLES=10 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/startup_lifecycle_matrix.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=chaos-zone ZUBSPACE_E2E_CYCLES=10 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/startup_lifecycle_matrix.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=extreme ZUBSPACE_E2E_CYCLES=10 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/startup_lifecycle_matrix.mjs'
 
 test-e2e-immediate-keyboard-mild:
 	ZUBSPACE_E2E_NETWORK_PROFILE=mild ZUBSPACE_E2E_NETWORK_PROFILE_SEED=271828 $(MAKE) test-e2e-immediate-keyboard-chords
@@ -518,18 +550,18 @@ test-e2e-immediate-keyboard-high-refresh:
 test-e2e-immediate-keyboard-chords: test-snapshot-parser build-client build-server
 	ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=chrome ZUBSPACE_E2E_ARENA=chaos-zone node tests/e2e/keyboard_chord_matrix.mjs
 	ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=chrome ZUBSPACE_E2E_ARENA=extreme node tests/e2e/keyboard_chord_matrix.mjs
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=chaos-zone xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/keyboard_chord_matrix.mjs'
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/keyboard_chord_matrix.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=chaos-zone xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/keyboard_chord_matrix.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/keyboard_chord_matrix.mjs'
 
 test-e2e-immediate-energy-recovery: test-snapshot-parser build-client build-server
 	ZUBSPACE_E2E_BROWSER=chrome node tests/e2e/energy_recovery.mjs
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_BROWSER=firefox xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/energy_recovery.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_BROWSER=firefox xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/energy_recovery.mjs'
 
 test-e2e-immediate-natural-prizes: test-snapshot-parser build-client build-server
 	ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=chrome ZUBSPACE_E2E_ARENA=chaos-zone node tests/e2e/natural_prize_matrix.mjs
 	ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=chrome ZUBSPACE_E2E_ARENA=extreme node tests/e2e/natural_prize_matrix.mjs
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=chaos-zone xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/natural_prize_matrix.mjs'
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/natural_prize_matrix.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=chaos-zone xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/natural_prize_matrix.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/natural_prize_matrix.mjs'
 
 test-e2e-immediate-bot-combat: test-snapshot-parser build-client build-server
 	# Isolate Chrome Chaos against one authoritative bot so the repeated human
@@ -550,14 +582,14 @@ test-e2e-immediate-bot-combat: test-snapshot-parser build-client build-server
 	# initial and repeated bombs; the repeated lethal retires life 3 before a
 	# later successor resumes hostile fire. This keeps human-owned geometry and
 	# bot lethality independent instead of racing them on one exact life.
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-immediate-bots-firefox-chaos-$$(date +%s%N) ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=2 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=2,3 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=chaos-zone xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-immediate-bots-firefox-extreme-$$(date +%s%N) ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_STATIC_LIFE_SEQ=2,3 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,3 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-immediate-bots-firefox-chaos-$$(date +%s%N) ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=2 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=2,3 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=chaos-zone xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-immediate-bots-firefox-extreme-$$(date +%s%N) ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_STATIC_LIFE_SEQ=2,3 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,3 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
 
 # Preserve authored direct bombs independently of production maximum entry.
 .PHONY: test-e2e-bots-reference-extreme
 test-e2e-bots-reference-extreme: test-snapshot-parser build-client build-server
 	ZUBSPACE_E2E_SPAWN_LOADOUT=reference ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-reference-bots-chrome-extreme-$$(date +%s%N) ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_STATIC_LIFE_SEQ=2,3 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,3 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=extreme node tests/e2e/bot_authority.mjs
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SPAWN_LOADOUT=reference ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-reference-bots-firefox-extreme-$$(date +%s%N) ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_STATIC_LIFE_SEQ=2,3 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,3 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SPAWN_LOADOUT=reference ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-reference-bots-firefox-extreme-$$(date +%s%N) ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_STATIC_LIFE_SEQ=2,3 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,3 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
 
 # Aged-server cross-arena authority lane. The real server runs Chaos until it
 # has >=350 seconds of wall uptime, which is past the 327.68-second u16 position
@@ -568,7 +600,7 @@ test-e2e-bots-reference-extreme: test-snapshot-parser build-client build-server
 # directories are created atomically by the runner and must never be pre-created.
 test-e2e-aged-server-authority: test-snapshot-parser build-client build-server
 	ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-aged-server-chrome-extreme-$$(date +%s%N) ZUBSPACE_E2E_JOIN_MIN_UPTIME_SECONDS=350 ZUBSPACE_E2E_INITIAL_SERVER_ZONE=chaos-zone ZUBSPACE_E2E_MOTION_SOAK_MS=240000 ZUBSPACE_E2E_REQUIRE_FRESH_COUNTERFIRE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_STATIC_LIFE_SEQ=2,3 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,3 ZUBSPACE_SMOKE_BOT_COUNT=2 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=extreme node tests/e2e/bot_authority.mjs
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-aged-server-firefox-extreme-$$(date +%s%N) ZUBSPACE_E2E_JOIN_MIN_UPTIME_SECONDS=350 ZUBSPACE_E2E_INITIAL_SERVER_ZONE=chaos-zone ZUBSPACE_E2E_MOTION_SOAK_MS=240000 ZUBSPACE_E2E_REQUIRE_FRESH_COUNTERFIRE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_STATIC_LIFE_SEQ=2,3 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,3 ZUBSPACE_SMOKE_BOT_COUNT=2 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-aged-server-firefox-extreme-$$(date +%s%N) ZUBSPACE_E2E_JOIN_MIN_UPTIME_SECONDS=350 ZUBSPACE_E2E_INITIAL_SERVER_ZONE=chaos-zone ZUBSPACE_E2E_MOTION_SOAK_MS=240000 ZUBSPACE_E2E_REQUIRE_FRESH_COUNTERFIRE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_STATIC_LIFE_SEQ=2,3 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,3 ZUBSPACE_SMOKE_BOT_COUNT=2 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
 
 # Repeat the complete four-leg gameplay/combat acceptance under the supported
 # mild Internet envelope. The browser impairment is deterministic and must
@@ -583,8 +615,8 @@ test-e2e-aged-server-authority: test-snapshot-parser build-client build-server
 test-e2e-immediate-mild: test-snapshot-parser build-client build-server
 	ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-immediate-mild-chrome-chaos-$$(date +%s%N) ZUBSPACE_E2E_NETWORK_PROFILE=mild ZUBSPACE_E2E_NETWORK_PROFILE_SEED=271828 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=2 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=chaos-zone node tests/e2e/bot_authority.mjs
 	ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-immediate-mild-chrome-extreme-$$(date +%s%N) ZUBSPACE_E2E_NETWORK_PROFILE=mild ZUBSPACE_E2E_NETWORK_PROFILE_SEED=271828 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_STATIC_LIFE_SEQ=2,3 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,3 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=extreme node tests/e2e/bot_authority.mjs
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-immediate-mild-firefox-chaos-$$(date +%s%N) ZUBSPACE_E2E_NETWORK_PROFILE=mild ZUBSPACE_E2E_NETWORK_PROFILE_SEED=271828 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=2 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=2,3 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=chaos-zone xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-immediate-mild-firefox-extreme-$$(date +%s%N) ZUBSPACE_E2E_NETWORK_PROFILE=mild ZUBSPACE_E2E_NETWORK_PROFILE_SEED=271828 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_STATIC_LIFE_SEQ=2,3 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,3 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-immediate-mild-firefox-chaos-$$(date +%s%N) ZUBSPACE_E2E_NETWORK_PROFILE=mild ZUBSPACE_E2E_NETWORK_PROFILE_SEED=271828 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=2 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=2,3 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=chaos-zone xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SUCCESS_ARTIFACT_DIR=/tmp/zubspace-immediate-mild-firefox-extreme-$$(date +%s%N) ZUBSPACE_E2E_NETWORK_PROFILE=mild ZUBSPACE_E2E_NETWORK_PROFILE_SEED=271828 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_FROM_LIFE_SEQ=1 ZUBSPACE_SERVER_TEST_STATIONARY_BOT_STATIC_LIFE_SEQ=2,3 ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,3 ZUBSPACE_SMOKE_BOT_COUNT=1 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/bot_authority_firefox.mjs'
 
 # Seeded, bounded transport adversity. The combat replay proves realized S2C
 # loss and recovery; Chrome+Firefox input recovery prove C2S omission,
@@ -593,7 +625,7 @@ test-e2e-immediate-mild: test-snapshot-parser build-client build-server
 test-e2e-immediate-impairment: test-snapshot-parser build-client build-server test-e2e-snapshot-loss test-e2e-input-recovery test-e2e-firefox-input-recovery
 	node tests/e2e/retained_gate_evidence.mjs --gate webrtc-channel-contract --out /tmp/zubspace-immediate-channel-contract-$$(date +%s%N) --input tools/browser_rtc_smoke.mjs --input tools/browser_firefox_rtc_smoke.mjs --input tools/rtc_gate_audit.mjs -- make --no-print-directory run-webrtc-channel-contract
 	ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_SERVER_TX_LOSS_PCT=12 ZUBSPACE_SERVER_TX_LOSS_SEED=314159 ZUBSPACE_SERVER_TX_LOSS_AFTER_BOOTSTRAP=1 ZUBSPACE_E2E_BROWSER=chrome ZUBSPACE_E2E_ARENA=chaos-zone node tests/e2e/natural_prize_matrix.mjs
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_SERVER_TX_LOSS_PCT=12 ZUBSPACE_SERVER_TX_LOSS_SEED=314159 ZUBSPACE_SERVER_TX_LOSS_AFTER_BOOTSTRAP=1 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/natural_prize_matrix.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_SMOKE_BOT_COUNT=0 ZUBSPACE_SERVER_TX_LOSS_PCT=12 ZUBSPACE_SERVER_TX_LOSS_SEED=314159 ZUBSPACE_SERVER_TX_LOSS_AFTER_BOOTSTRAP=1 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/natural_prize_matrix.mjs'
 
 test-e2e-manual-bullet:
 	node tests/e2e/manual_bullet_damage.mjs
@@ -617,15 +649,15 @@ test-e2e-qa-trace-chrome:
 	  ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_BROWSER=chrome node tests/e2e/qa_trace_drill.mjs; \
 	else \
 	  echo "qa-trace: no usable X display, running the headed Chrome arm under Xvfb"; \
-	  nix-shell -p xvfb-run --run 'xvfb-run -a -s "-screen 0 1440x1000x24" env ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_BROWSER=chrome node tests/e2e/qa_trace_drill.mjs'; \
+	  $(NIX_SHELL) -p xvfb-run --run 'xvfb-run -a -s "-screen 0 1440x1000x24" env ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_BROWSER=chrome node tests/e2e/qa_trace_drill.mjs'; \
 	fi
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_BROWSER=firefox xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/qa_trace_drill.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_BROWSER=firefox xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/qa_trace_drill.mjs'
 
 test-e2e-ordinary-url: test-snapshot-parser build-client build-server
 	ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_BROWSER=chrome ZUBSPACE_E2E_ARENA=chaos-zone node tests/e2e/ordinary_url.mjs
 	ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_BROWSER=chrome ZUBSPACE_E2E_ARENA=extreme node tests/e2e/ordinary_url.mjs
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=chaos-zone xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/ordinary_url.mjs'
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/ordinary_url.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=chaos-zone xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/ordinary_url.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_E2E_ARENA=extreme xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/ordinary_url.mjs'
 
 test-e2e-aimed-bullet:
 	node tests/e2e/aimed_bullet_damage.mjs
@@ -639,7 +671,7 @@ test-e2e-held-projectile:
 	ZUBSPACE_E2E_ARENA=chaos-zone ZUBSPACE_E2E_AIMED_BULLET_HELD_CONTACT=1 node tests/e2e/aimed_bullet_damage.mjs
 
 test-e2e-mixed-single-bullet:
-	nix-shell -p geckodriver --run 'node tests/e2e/mixed_single_bullet_damage.mjs'
+	$(NIX_SHELL) -p geckodriver --run 'node tests/e2e/mixed_single_bullet_damage.mjs'
 
 test-e2e-bomb:
 	node tests/e2e/bomb_damage.mjs
@@ -650,13 +682,19 @@ test-e2e-bomb:
 # page was healthy" figure that used to be quoted here came from dividing metric publications by wall time
 # across a boot-phase main-thread stall; see docs/e2e-diagnostics.md.
 test-e2e-flag-carrier-ride:
-	nix-shell -p xvfb-run --run 'xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/flag_carrier_ride.mjs'
+	$(NIX_SHELL) -p xvfb-run --run 'xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/flag_carrier_ride.mjs'
 
 # The HUD carry badge is asserted here from the client's own pixels: the own-carry slot must light on a
 # real capture and return to its pre-capture bytes when the authored 3600-tick goal clears the carry. The
 # hold is the authored 36 s, so this lane is slower than the ride gate.
 test-e2e-flag-carry-badge:
-	nix-shell -p xvfb-run --run 'xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/flag_carry_badge.mjs'
+	$(NIX_SHELL) -p xvfb-run --run 'xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/flag_carry_badge.mjs'
+
+# 17th Parallel's team rules with genuine keys: claim a turf flag, collect a
+# timed flag payout, carry the soccer ball into the team's goal and score.
+.PHONY: test-e2e-team-turf-soccer
+test-e2e-team-turf-soccer: build-client build-server
+	$(NIX_SHELL) -p xvfb-run --run 'xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/team_turf_soccer.mjs'
 
 # Real concurrent WebRTC handshake/session/load gate. Defaults to the full
 # supported 200-peer capacity; override ZUBSPACE_RTC_LOAD_CLIENTS for a quick
@@ -673,7 +711,7 @@ test-webrtc-channel-contract: build-client build-server
 
 run-webrtc-channel-contract:
 	node tools/browser_rtc_smoke.mjs
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 xvfb-run -a -s "-screen 0 1440x1000x24" node tools/browser_firefox_rtc_smoke.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 xvfb-run -a -s "-screen 0 1440x1000x24" node tools/browser_firefox_rtc_smoke.mjs'
 
 # Provenance-bound versions of the four expensive external RTC gates. Each
 # result retains command stdout/stderr, exact source/build/script hashes, and
@@ -800,7 +838,7 @@ test-e2e-fullscreen: build-client build-server
 	ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_BROWSER=chrome node tests/e2e/fullscreen.mjs
 
 test-e2e-fullscreen-firefox: build-client build-server
-	ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_FIREFOX_HEADLESS=0 nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/fullscreen.mjs'
+	ZUBSPACE_E2E_BROWSER=firefox ZUBSPACE_FIREFOX_HEADLESS=0 $(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/fullscreen.mjs'
 
 .PHONY: test-e2e-arena-admission
 test-e2e-arena-admission: test-snapshot-parser build-server build-client
@@ -830,7 +868,7 @@ bench-client-debug-overhead:
 	ZUBSPACE_E2E_STATIC_ROOT=dist ZUBSPACE_SMOKE_LOG_LEVEL=info node tests/e2e/client_debug_overhead_probe.mjs
 
 test-e2e-spectator-firefox: test-snapshot-parser build-client build-server
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SPECTATOR_BROWSER=firefox xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/spectator.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_SPECTATOR_BROWSER=firefox xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/spectator.mjs'
 
 .PHONY: test-observability test-e2e-observability
 test-observability:
@@ -839,7 +877,7 @@ test-observability:
 
 .PHONY: test-e2e-gun-bomb-boundary
 test-e2e-gun-bomb-boundary: build-client build-server
-	nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/gun_bomb_boundary.mjs'
+	$(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 ZUBSPACE_FIREFOX_HEADLESS=0 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/gun_bomb_boundary.mjs'
 
 .PHONY: test-e2e-keyboard-origin-recovery
 test-e2e-keyboard-origin-recovery: build-client build-server
@@ -941,7 +979,7 @@ test-e2e-tab-return-chrome: build-client build-server
 	ZUBSPACE_SMOKE_LOG_LEVEL=info ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_BROWSER=chrome node tests/e2e/tab_return_recovery.mjs
 
 test-e2e-tab-return-firefox: build-client build-server
-	ZUBSPACE_SMOKE_LOG_LEVEL=info ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_BROWSER=firefox nix-shell -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/tab_return_recovery.mjs'
+	ZUBSPACE_SMOKE_LOG_LEVEL=info ZUBSPACE_FIREFOX_HEADLESS=0 ZUBSPACE_E2E_BROWSER=firefox $(NIX_SHELL) -p geckodriver xvfb-run --run 'MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 xvfb-run -a -s "-screen 0 1440x1000x24" node tests/e2e/tab_return_recovery.mjs'
 
 .PHONY: test-e2e-weapon-safety-lifecycle
 test-e2e-weapon-safety-lifecycle: test-snapshot-parser build-client build-server

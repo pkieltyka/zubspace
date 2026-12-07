@@ -169,7 +169,38 @@
     return parsed;
   }
 
-  async function readResponse(response) {
+  // Zones another Zubspace instance hosts (`[[remote_zone]]` on the server).
+  // The menu only links to them, so a bad entry is dropped on its own rather
+  // than failing the whole catalog, and only http(s) links are kept.
+  function validateRemoteZones(parsed) {
+    if (!object(parsed) || !Array.isArray(parsed.remote_zones)) return Object.freeze([]);
+    const httpUrl = (value) => {
+      if (typeof value !== "string" || value.length > 512) return null;
+      try {
+        const url = new URL(value);
+        return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
+      } catch {
+        return null;
+      }
+    };
+    const ids = new Set();
+    const zones = [];
+    for (const zone of parsed.remote_zones.slice(0, maximumZones)) {
+      if (!object(zone) || typeof zone.id !== "string" || !safeZoneId.test(zone.id) ||
+          asciiByteLength(zone.id) > maximumZoneIdBytes || ids.has(zone.id)) continue;
+      const displayBytes = asciiByteLength(zone.display_name);
+      const url = httpUrl(zone.url);
+      if (displayBytes === null || displayBytes === 0 || displayBytes > maximumDisplayNameBytes || !url) continue;
+      // The menu appends `/v1/zones/<id>`, so keep the base without its slash.
+      const serverUrl = zone.server_url === undefined ? null : httpUrl(zone.server_url)?.replace(/\/+$/, "") ?? null;
+      if (zone.server_url !== undefined && !serverUrl) continue;
+      ids.add(zone.id);
+      zones.push(Object.freeze({ id: zone.id, display_name: zone.display_name, url, server_url: serverUrl }));
+    }
+    return Object.freeze(zones);
+  }
+
+  async function readResponse(response, { includeRemote = false } = {}) {
     const reader = response?.body?.getReader?.();
     if (!reader) {
       throw new TypeError("zone catalog response is not a readable byte stream");
@@ -216,7 +247,9 @@
       const text = new TextDecoder("utf-8", { fatal: true }).decode(
         encoded.subarray(0, length),
       );
-      return validateCatalog(JSON.parse(text));
+      const parsed = JSON.parse(text);
+      const zones = validateCatalog(parsed);
+      return includeRemote ? { zones, remoteZones: validateRemoteZones(parsed) } : zones;
     } finally {
       if (!complete) {
         await cancelQuietly(reader, "invalid zone catalog response");
@@ -228,10 +261,10 @@
 
   async function resolveResponse(response) {
     try {
-      const zones = await readResponse(response);
-      return Object.freeze({ source: "server", total: zones.reduce((sum, zone) => sum + zone.total_players, 0), zones });
+      const { zones, remoteZones } = await readResponse(response, { includeRemote: true });
+      return Object.freeze({ source: "server", total: zones.reduce((sum, zone) => sum + zone.total_players, 0), zones, remoteZones });
     } catch {
-      return Object.freeze({ source: "embedded", total: null, zones: embeddedZones });
+      return Object.freeze({ source: "embedded", total: null, zones: embeddedZones, remoteZones: Object.freeze([]) });
     }
   }
 
@@ -245,6 +278,7 @@
   });
   global.zubspaceEmbeddedZoneCatalog = embeddedZones;
   global.zubspaceValidateZoneCatalog = validateCatalog;
+  global.zubspaceValidateRemoteZones = validateRemoteZones;
   global.zubspaceResolveArenaSelection = resolveArenaSelection;
   global.zubspaceReadZoneCatalogResponse = readResponse;
   global.zubspaceResolveZoneCatalogResponse = resolveResponse;

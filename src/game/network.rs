@@ -2114,6 +2114,7 @@ impl Game {
                     // quickly enough that an early numeric ship key is a
                     // server no-op, and must not depend on a later ship-change
                     // ACK to start publishing authoritative positions.
+                    self.zone_news.observe_joined_arena();
                     let disposition = self.client_authority.observe_joined_arena(*arena_epoch);
                     debug_assert!(matches!(
                         disposition,
@@ -3153,7 +3154,13 @@ impl Game {
                     self.push_notification(&flag_victory_notification(victory), GREEN);
                 }
                 ClientProtocolEvent::FlagReward(reward) => {
-                    self.push_notification(&flag_reward_notification(reward), GREEN);
+                    if let Some(message) =
+                        own_flag_reward_notification(reward, self.viewer_frequency())
+                    {
+                        self.push_notification(&message, GREEN);
+                    } else if crate::browser_metrics::debug_mode() {
+                        self.push_notification(&flag_reward_notification(reward), GREEN);
+                    }
                 }
                 ClientProtocolEvent::SpeedGameOver(result) => {
                     self.push_notification(&speed_game_over_notification(result), ORANGE);
@@ -3209,6 +3216,7 @@ impl Game {
                     if crate::browser_metrics::debug_mode() {
                         self.push_notification(&server_file_transfer_notification(file), GREEN);
                     }
+                    self.receive_zone_news(file);
                 }
                 ClientProtocolEvent::ClientFileRequested(request) => {
                     if crate::browser_metrics::debug_mode() {

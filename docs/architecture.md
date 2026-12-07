@@ -246,7 +246,8 @@ Server paths are relative to `src/bin/zubspace_server/`.
 | `server_damage.rs`, `server_explosions.rs`, `threat_presentation.rs` | Damage, death, score, explosion geometry, harm lead |
 | `snapshot.rs`, `visibility.rs` | AOI tiers and per-recipient snapshots |
 | `zone.rs`, `zone/`, `arena_settings.rs`, `arena_settings/` | Zone catalog, maps, settings profiles |
-| `objectives.rs`, `objectives/` | Bricks; flags and powerballs stay off unless `enable_objectives` is set and the zone authors them |
+| `objectives.rs`, `objectives/` | Bricks; carry flags stay off unless `enable_objectives` is set and the zone authors them; team zones build soccer from `[Soccer]` |
+| `team_play.rs` | Team zones: team assignment, turf flags, `[Periodic]`/`[Territory]` payouts, bot goal routes |
 | `doors.rs`, `hidden_prizes.rs`, `player_events.rs`, `spawn_idle.rs` | Doors, prizes, chat and death events, inactive-spawn timeout |
 | `connection_quality.rs`, `connection_quality/` | Probe and echo measurement, forced spectator |
 | `observability.rs`, `qa_trace.rs`, `client_debug.rs`, `security.rs` | Prometheus metrics, QA and debug traces, reject counters |

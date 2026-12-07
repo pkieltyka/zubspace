@@ -20,6 +20,9 @@ pub(crate) enum SemanticInputActionKind {
     ChatHistoryPrevious,
     ChatHistoryNext,
     CancelChatOrToggleMenu,
+    /// The menu's second key, backtick: in most browsers Escape also leaves
+    /// full screen. Unlike Escape it never cancels chat, where it types.
+    ToggleMenu,
     ResetShip,
     ToggleSpectator,
     ToggleArenaDirectory,
@@ -28,9 +31,26 @@ pub(crate) enum SemanticInputActionKind {
     NumberShortcut(u8),
     MenuEnterSpectator,
     MenuControls,
+    /// F1: the keyboard controls guide, from play or the Esc menu, as the
+    /// reference game's F1 help.
+    ShowControls,
     MenuFullscreen,
     MenuToggleArenaDirectory,
     MenuFrequencyStep(i16),
+    /// Esc menu T: icons or the reference game's text status column.
+    MenuToggleTextStatus,
+    /// Esc menu N: ship names above the ship or at its lower right.
+    MenuToggleNamePosition,
+    /// Esc menu I: show the zone news.
+    MenuZoneNews,
+    /// Space: show or hide the player list. It no longer blocks flight.
+    TogglePlayerList,
+    /// F2: switch the player list between its full and names-and-points views.
+    TogglePlayerListView,
+    /// PgUp (-1) / PgDn (+1): page the player list.
+    PlayerListScroll(i8),
+    /// Shift+PgUp (-1) / Shift+PgDn (+1): show one row fewer or more.
+    PlayerListResize(i8),
     ChangeMap(i8),
     ChangeZone(i8),
     PrimaryFireOrSpectate,
@@ -169,6 +189,8 @@ impl macroquad::miniquad::EventHandler for KeyPressModifiers {
 pub(crate) struct RenderInputContext {
     down: HashSet<KeyCode>,
     mouse_down: HashSet<MouseButton>,
+    /// Where the left button was pressed this frame, in screen pixels.
+    left_click_position: Option<Vec2>,
     pending_actions: VecDeque<SemanticInputAction>,
     // A gameplay key pressed while authoritative simulation is temporarily
     // closed (death/lifecycle/correction) is still a fresh human edge. Keep
@@ -184,6 +206,8 @@ impl RenderInputContext {
         self.down = get_keys_down();
         let modifiers = events.take_press_modifiers();
         self.capture_chat_frame_keys(get_keys_pressed(), &modifiers, chat_active);
+        self.left_click_position =
+            is_mouse_button_pressed(MouseButton::Left).then(|| Vec2::from(mouse_position()));
         self.capture_mouse_buttons(
             [MouseButton::Left, MouseButton::Right]
                 .into_iter()
@@ -227,6 +251,17 @@ impl RenderInputContext {
                 });
             }
         }
+    }
+
+    /// Where the left button was pressed this frame, if it was.
+    pub(crate) fn left_click_position(&self) -> Option<Vec2> {
+        self.left_click_position
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_left_click(mut self, position: Vec2) -> Self {
+        self.left_click_position = Some(position);
+        self
     }
 
     pub(crate) fn mouse_is_down(&self, button: MouseButton) -> bool {
@@ -352,7 +387,6 @@ impl RenderInputContext {
                     | KeyCode::Z
                     | KeyCode::M
                     | KeyCode::Q
-                    | KeyCode::GraveAccent
                     | KeyCode::Comma
                     | KeyCode::Period
                     | KeyCode::Slash
@@ -376,6 +410,16 @@ impl RenderInputContext {
                     | KeyCode::Key7
                     | KeyCode::Key8
                     | KeyCode::Key9
+                    | KeyCode::Kp0
+                    | KeyCode::Kp1
+                    | KeyCode::Kp2
+                    | KeyCode::Kp3
+                    | KeyCode::Kp4
+                    | KeyCode::Kp5
+                    | KeyCode::Kp6
+                    | KeyCode::Kp7
+                    | KeyCode::Kp8
+                    | KeyCode::Kp9
             )
         });
         let held_modifiers = InputModifiers {
@@ -396,11 +440,14 @@ impl RenderInputContext {
                 continue;
             };
             // Left/right Control, Comma and X; Z and Period; M and Shift with
-            // Tab, Z or Period; and Q/Grave/Slash/Shift+Control are aliases.
-            // Preserve canonical per-frame weapon-phase ordering and coalesce
-            // each alias family once, using each edge's original modifiers.
+            // Tab, Z or Period; Q/Slash/Shift+Control; and Escape/backtick
+            // are aliases. Preserve canonical per-frame weapon-phase ordering
+            // and coalesce each alias family once, using each edge's original
+            // modifiers.
             let alias = if kind == SemanticInputActionKind::RepelOrMenuQuit {
                 SemanticInputActionKind::Repel
+            } else if kind == SemanticInputActionKind::ToggleMenu {
+                SemanticInputActionKind::CancelChatOrToggleMenu
             } else {
                 match kind {
                     SemanticInputActionKind::NumberShortcut(number) => {
@@ -459,21 +506,33 @@ fn semantic_action_for_press(
         KeyCode::Down => Some(Action::ChatHistoryNext),
         KeyCode::Escape => Some(Action::CancelChatOrToggleMenu),
         KeyCode::F11 => Some(Action::ToggleSpectator),
+        KeyCode::F1 => Some(Action::ShowControls),
 
         KeyCode::F9 => Some(Action::ToggleDeveloperOverlay),
-        KeyCode::Key1 => Some(Action::NumberShortcut(1)),
-        KeyCode::Key2 => Some(Action::NumberShortcut(2)),
-        KeyCode::Key3 => Some(Action::NumberShortcut(3)),
-        KeyCode::Key4 => Some(Action::NumberShortcut(4)),
-        KeyCode::Key5 => Some(Action::NumberShortcut(5)),
-        KeyCode::Key6 => Some(Action::NumberShortcut(6)),
-        KeyCode::Key7 => Some(Action::NumberShortcut(7)),
-        KeyCode::Key8 => Some(Action::NumberShortcut(8)),
-        KeyCode::Key9 => Some(Action::NumberShortcut(9)),
-        KeyCode::Key0 => Some(Action::NumberShortcut(0)),
+        // The numpad digits do whatever the number row does (with NumLock
+        // off too: the browser still reports them as numpad keys).
+        KeyCode::Key1 | KeyCode::Kp1 => Some(Action::NumberShortcut(1)),
+        KeyCode::Key2 | KeyCode::Kp2 => Some(Action::NumberShortcut(2)),
+        KeyCode::Key3 | KeyCode::Kp3 => Some(Action::NumberShortcut(3)),
+        KeyCode::Key4 | KeyCode::Kp4 => Some(Action::NumberShortcut(4)),
+        KeyCode::Key5 | KeyCode::Kp5 => Some(Action::NumberShortcut(5)),
+        KeyCode::Key6 | KeyCode::Kp6 => Some(Action::NumberShortcut(6)),
+        KeyCode::Key7 | KeyCode::Kp7 => Some(Action::NumberShortcut(7)),
+        KeyCode::Key8 | KeyCode::Kp8 => Some(Action::NumberShortcut(8)),
+        KeyCode::Key9 | KeyCode::Kp9 => Some(Action::NumberShortcut(9)),
+        KeyCode::Key0 | KeyCode::Kp0 => Some(Action::NumberShortcut(0)),
         KeyCode::S => Some(Action::MenuEnterSpectator),
         KeyCode::K => Some(Action::MenuControls),
         KeyCode::F => Some(Action::MenuFullscreen),
+        KeyCode::T => Some(Action::MenuToggleTextStatus),
+        KeyCode::N => Some(Action::MenuToggleNamePosition),
+        KeyCode::I => Some(Action::MenuZoneNews),
+        KeyCode::Space => Some(Action::TogglePlayerList),
+        KeyCode::F2 => Some(Action::TogglePlayerListView),
+        KeyCode::PageUp if modifiers.shift => Some(Action::PlayerListResize(-1)),
+        KeyCode::PageUp => Some(Action::PlayerListScroll(-1)),
+        KeyCode::PageDown if modifiers.shift => Some(Action::PlayerListResize(1)),
+        KeyCode::PageDown => Some(Action::PlayerListScroll(1)),
 
         // Z bombs and X fires bullets for a left hand beside the arrow keys.
         // Like Tab, Z lays a mine with Shift; X keeps firing while Shift runs
@@ -483,7 +542,11 @@ fn semantic_action_for_press(
         KeyCode::X => Some(Action::PrimaryFireOrSpectate),
         KeyCode::M => Some(Action::Mine),
         KeyCode::Q => Some(Action::RepelOrMenuQuit),
-        KeyCode::GraveAccent => Some(Action::Repel),
+        // Backtick opens the menu too: in most browsers Escape also leaves
+        // full screen. The bundled miniquad reports the browser's Backquote
+        // as Apostrophe (and the real apostrophe key as unknown), so both
+        // names mean backtick.
+        KeyCode::GraveAccent | KeyCode::Apostrophe => Some(Action::ToggleMenu),
         // The second layout (WASD flight): `,` bullets, `.` bombs, `/`
         // repel. Shift+`.` lays a mine; Shift changes neither `,` nor `/`.
         KeyCode::Comma => Some(Action::PrimaryFireOrSpectate),
@@ -557,23 +620,43 @@ const CANONICAL_EDGE_KEY_ORDER: &[KeyCode] = &[
     KeyCode::Up,
     KeyCode::Down,
     KeyCode::Escape,
+    KeyCode::GraveAccent,
+    KeyCode::Apostrophe,
     KeyCode::F11,
+    KeyCode::F1,
     KeyCode::K,
     KeyCode::F,
+    KeyCode::T,
+    KeyCode::N,
+    KeyCode::I,
+    KeyCode::Space,
+    KeyCode::F2,
+    KeyCode::PageUp,
+    KeyCode::PageDown,
     KeyCode::F10,
     KeyCode::F9,
-    // Rocket precedes weapon fire for both its aliases.
+    // Rocket precedes weapon fire for all its aliases.
     KeyCode::Key2,
+    KeyCode::Kp2,
     KeyCode::F3,
     KeyCode::Key1,
+    KeyCode::Kp1,
     KeyCode::Key3,
+    KeyCode::Kp3,
     KeyCode::Key4,
+    KeyCode::Kp4,
     KeyCode::Key5,
+    KeyCode::Kp5,
     KeyCode::Key6,
+    KeyCode::Kp6,
     KeyCode::Key7,
+    KeyCode::Kp7,
     KeyCode::Key8,
+    KeyCode::Kp8,
     KeyCode::Key9,
+    KeyCode::Kp9,
     KeyCode::Key0,
+    KeyCode::Kp0,
     KeyCode::S,
     KeyCode::A,
     // Primary fire precedes bomb fire, matching the former Space alias and
@@ -586,7 +669,6 @@ const CANONICAL_EDGE_KEY_ORDER: &[KeyCode] = &[
     KeyCode::Period,
     KeyCode::M,
     KeyCode::Q,
-    KeyCode::GraveAccent,
     KeyCode::Slash,
     KeyCode::LeftShift,
     KeyCode::RightShift,
@@ -614,13 +696,62 @@ mod tests {
     }
 
     #[test]
-    fn space_has_no_gameplay_action_and_does_not_wake_weapons() {
+    fn space_only_toggles_the_player_list_and_does_not_wake_weapons() {
         let mut input = RenderInputContext::from_keys([KeyCode::Space], [KeyCode::Space]);
-        assert!(input.drain_actions().is_empty());
+        assert_eq!(kinds(&input), [SemanticInputActionKind::TogglePlayerList]);
+        input.drain_actions();
         assert!(!input.take_gameplay_key_press());
-        input.merge_keys([KeyCode::Space], [KeyCode::Space]);
-        assert!(input.drain_actions().is_empty());
+        assert!(!semantic_action_requires_weapon_submission(
+            SemanticInputActionKind::TogglePlayerList
+        ));
+        input.merge_keys([KeyCode::Space], []);
+        assert!(
+            input.drain_actions().is_empty(),
+            "holding Space repeats nothing"
+        );
+    }
+
+    #[test]
+    fn page_keys_scroll_and_shift_page_keys_resize_the_player_list() {
+        let mut input = RenderInputContext::from_keys([], [KeyCode::PageUp, KeyCode::PageDown]);
+        assert_eq!(
+            kinds(&input),
+            [
+                SemanticInputActionKind::PlayerListScroll(-1),
+                SemanticInputActionKind::PlayerListScroll(1)
+            ]
+        );
+        input.drain_actions();
+        input.merge_keys([KeyCode::LeftShift], [KeyCode::PageUp]);
+        assert_eq!(
+            kinds(&input),
+            [SemanticInputActionKind::PlayerListResize(-1)]
+        );
+    }
+
+    #[test]
+    fn f2_switches_the_player_list_view_like_the_reference_game() {
+        let mut input = RenderInputContext::from_keys([], [KeyCode::F2]);
+        assert_eq!(
+            kinds(&input),
+            [SemanticInputActionKind::TogglePlayerListView]
+        );
+        input.drain_actions();
         assert!(!input.take_gameplay_key_press());
+        assert!(!semantic_action_requires_weapon_submission(
+            SemanticInputActionKind::TogglePlayerListView
+        ));
+    }
+
+    #[test]
+    fn f1_opens_the_controls_guide_from_play_like_the_reference_game() {
+        let mut input = RenderInputContext::from_keys([], [KeyCode::F1]);
+        assert_eq!(kinds(&input), [SemanticInputActionKind::ShowControls]);
+        input.drain_actions();
+        assert!(!input.take_gameplay_key_press());
+        assert!(!semantic_action_requires_weapon_submission(
+            SemanticInputActionKind::ShowControls
+        ));
     }
 
     #[test]
@@ -895,8 +1026,6 @@ mod tests {
             KeyCode::R,
             KeyCode::LeftBracket,
             KeyCode::RightBracket,
-            KeyCode::PageUp,
-            KeyCode::PageDown,
             KeyCode::F8,
         ];
         let mut input = RenderInputContext::from_keys(keys, keys);
@@ -1113,6 +1242,65 @@ mod tests {
         assert_eq!(
             input.pending_actions()[MAX_PENDING_SEMANTIC_ACTIONS - 1].kind,
             SemanticInputActionKind::Brick
+        );
+    }
+
+    #[test]
+    fn backtick_opens_the_menu_like_escape_and_both_together_toggle_once() {
+        let kinds = |pressed: &[KeyCode]| {
+            RenderInputContext::from_keys([], pressed.iter().copied())
+                .pending_actions()
+                .iter()
+                .map(|action| action.kind)
+                .collect::<Vec<_>>()
+        };
+        let toggle = vec![SemanticInputActionKind::CancelChatOrToggleMenu];
+        assert_eq!(
+            kinds(&[KeyCode::GraveAccent]),
+            vec![SemanticInputActionKind::ToggleMenu]
+        );
+        assert_eq!(kinds(&[KeyCode::Escape]), toggle);
+        assert_eq!(
+            kinds(&[KeyCode::Apostrophe]),
+            vec![SemanticInputActionKind::ToggleMenu],
+            "the browser's backtick"
+        );
+        assert_eq!(kinds(&[KeyCode::Escape, KeyCode::GraveAccent]), toggle);
+        assert_eq!(kinds(&[KeyCode::Escape, KeyCode::Apostrophe]), toggle);
+        assert!(kinds(&[KeyCode::F10]).is_empty());
+    }
+
+    #[test]
+    fn numpad_digits_do_what_the_number_row_does() {
+        let kinds = |pressed: &[KeyCode]| {
+            RenderInputContext::from_keys(pressed.iter().copied(), pressed.iter().copied())
+                .pending_actions()
+                .iter()
+                .map(|action| action.kind)
+                .collect::<Vec<_>>()
+        };
+        let pairs = [
+            (KeyCode::Key0, KeyCode::Kp0),
+            (KeyCode::Key1, KeyCode::Kp1),
+            (KeyCode::Key2, KeyCode::Kp2),
+            (KeyCode::Key3, KeyCode::Kp3),
+            (KeyCode::Key4, KeyCode::Kp4),
+            (KeyCode::Key5, KeyCode::Kp5),
+            (KeyCode::Key6, KeyCode::Kp6),
+            (KeyCode::Key7, KeyCode::Kp7),
+            (KeyCode::Key8, KeyCode::Kp8),
+            (KeyCode::Key9, KeyCode::Kp9),
+        ];
+        for (number, (row, pad)) in pairs.into_iter().enumerate() {
+            let expected = vec![SemanticInputActionKind::NumberShortcut(number as u8)];
+            assert_eq!(kinds(&[pad]), expected, "numpad {number}");
+            assert_eq!(kinds(&[row]), expected, "number row {number}");
+            assert_eq!(kinds(&[row, pad]), expected, "both together act once");
+        }
+        assert_eq!(
+            kinds(&[KeyCode::End]),
+            vec![SemanticInputActionKind::ToggleXradar],
+            "End stays X-Radar"
         );
     }
 

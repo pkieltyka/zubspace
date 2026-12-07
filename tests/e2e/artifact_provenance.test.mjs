@@ -271,10 +271,13 @@ test("working-tree provenance independently walks every non-ignored untracked no
     "ignored directories and special nodes must not affect provenance",
   );
 
+  // Restore the directory's own mode: it depends on the caller's umask (0775
+  // under umask 0002), so a fixed 0755 would not reproduce the baseline.
+  const nestedMode = fs.statSync(path.join(root, "nested")).mode & 0o7777;
   fs.chmodSync(path.join(root, "nested"), 0o700);
   const privateDirectory = deterministicWorkingTreeDiffHash(root);
   assert.notEqual(privateDirectory.sha256, baseline.sha256, "untracked directory mode is provenance");
-  fs.chmodSync(path.join(root, "nested"), 0o755);
+  fs.chmodSync(path.join(root, "nested"), nestedMode);
   assert.equal(deterministicWorkingTreeDiffHash(root).sha256, baseline.sha256);
 
   fs.symlinkSync("../target-a", path.join(root, "nested", "literal-link"));
@@ -528,10 +531,11 @@ test("working-tree provenance v7 treats gitlinks as opaque clean or uninitialize
   assert.equal(uninitialized.gitlinks[0].checkoutHead, null);
   assert.equal(deterministicWorkingTreeDiffHash(root).sha256, uninitialized.sha256);
   assert.notEqual(uninitialized.sha256, initialized.sha256);
+  const childMode = fs.statSync(path.join(root, "modules/child")).mode & 0o7777;
   fs.chmodSync(path.join(root, "modules/child"), 0o700);
   const privateUninitialized = deterministicWorkingTreeDiffHash(root);
   assert.notEqual(privateUninitialized.sha256, uninitialized.sha256, "gitlink directory mode is bound");
-  fs.chmodSync(path.join(root, "modules/child"), 0o755);
+  fs.chmodSync(path.join(root, "modules/child"), childMode);
   assert.equal(deterministicWorkingTreeDiffHash(root).sha256, uninitialized.sha256);
 
   execFileSync("git", [

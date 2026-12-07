@@ -97,6 +97,8 @@ pub(crate) fn relay_death(state: &Arc<Mutex<ServerState>>, killed_id: u16, paylo
         powerball_packets.extend(packets);
     }
     let respawn_at_tick;
+    let on_record = state.kill_on_record(killer_id, killed_id);
+    let team_kill = state.team_kill(killer_id, killed_id);
     {
         let Some(killed) = state.clients.get_mut(&killed_id) else {
             return;
@@ -112,7 +114,9 @@ pub(crate) fn relay_death(state: &Arc<Mutex<ServerState>>, killed_id: u16, paylo
         respawn_at_tick = killed
             .respawn_at_tick
             .expect("death always installs a respawn deadline");
-        killed.player.losses = killed.player.losses.saturating_add(1);
+        if on_record {
+            killed.player.losses = killed.player.losses.saturating_add(1);
+        }
         killed.player.flags = 0;
         killed.clear_server_runtime();
         score_packets.push(score_update(&killed.player));
@@ -137,8 +141,13 @@ pub(crate) fn relay_death(state: &Arc<Mutex<ServerState>>, killed_id: u16, paylo
 
     if killer_id != killed_id {
         if let Some(killer) = state.clients.get_mut(&killer_id) {
-            killer.player.wins = killer.player.wins.saturating_add(1);
-            killer.player.kill_points = killer.player.kill_points.saturating_add(u32::from(bounty));
+            if on_record {
+                killer.player.wins = killer.player.wins.saturating_add(1);
+            }
+            if !team_kill {
+                killer.player.kill_points =
+                    killer.player.kill_points.saturating_add(u32::from(bounty));
+            }
             score_packets.push(score_update(&killer.player));
         }
         persist_stats_for_client(&mut state, killer_id);

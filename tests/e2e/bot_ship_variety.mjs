@@ -197,36 +197,44 @@ async function main() {
     }
     assert.equal(names.size, totalBots);
     assert.equal(new Set(names.values()).size, totalBots);
-    // Hold the list over a roster longer than the viewport. Genuine arrows
-    // must scroll it without changing facing or dispatching any weapons.
-    // Use a short viewport to require scrolling the expanded table.
+    // Open the list over a roster longer than the viewport. Space toggles it,
+    // and genuine PgDn/PgUp page it without changing facing or dispatching
+    // any weapons. Use a short viewport to require scrolling the expanded table.
     if (!energyOnly) {
       await client.setViewport(1280, 160);
-      await client.keyDown("Space");
+      await client.press("Space", 60);
       let list;
       try {
-        await waitUntil("held Space opens player list", async () => {
+        await waitUntil("Space opens player list", async () => {
           list = (await client.metricsState()).uiMetrics;
           return list.scoreboardVisible && list.scoreboardMaxScrollRow > 0;
         }, 3000);
         const before = list;
         screenshots["player-list-top"] = await client.screenshot();
-        await client.press("ArrowDown", 1500);
-        const down = (await client.metricsState()).uiMetrics;
+        let down = before;
+        for (let page = 0; page < 40 && down.scoreboardScrollRow < down.scoreboardMaxScrollRow; page++) {
+          await client.press("PageDown", 60);
+          await sleep(80);
+          down = (await client.metricsState()).uiMetrics;
+        }
         assert.equal(down.scoreboardScrollRow, down.scoreboardMaxScrollRow);
         assert.equal(down.localGameplayState.inputBits, 0);
         if (down.playerLifeSeq === before.playerLifeSeq) assert.equal(down.playerOrientation, before.playerOrientation);
         assert.deepEqual(down.semanticInputCounts, before.semanticInputCounts);
         screenshots["player-list-bottom"] = await client.screenshot();
-        await client.press("ArrowUp", 1500);
-        const up = (await client.metricsState()).uiMetrics;
+        let up = down;
+        for (let page = 0; page < 40 && up.scoreboardScrollRow > 0; page++) {
+          await client.press("PageUp", 60);
+          await sleep(80);
+          up = (await client.metricsState()).uiMetrics;
+        }
         assert.equal(up.scoreboardScrollRow, 0);
         assert.deepEqual(up.semanticInputCounts, before.semanticInputCounts);
         report.playerList = { first: before.scoreboardScrollRow, bottom: down.scoreboardScrollRow,
           maximum: down.scoreboardMaxScrollRow, returned: up.scoreboardScrollRow };
-      } finally { await client.keyUp("Space"); }
+      } finally { await client.press("Space", 60); }
       await client.setViewport(1280, 720);
-      await waitUntil("Space release closes player list", async () => !(await client.metricsState()).uiMetrics.scoreboardVisible, 3000);
+      await waitUntil("second Space closes player list", async () => !(await client.metricsState()).uiMetrics.scoreboardVisible, 3000);
     }
     if (energyOnly) assert.equal(state.uiMetrics.semanticInputCounts.primary, 0, "energy witness must not retire its autonomous source");
     assert.equal(state.uiMetrics.localBotCount, 0);

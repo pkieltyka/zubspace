@@ -11,7 +11,9 @@ use std::fmt::Write;
 
 pub(crate) const NOTIFICATION_LIMIT: usize = 7;
 pub(crate) const NOTIFICATION_LIFETIME: f32 = 5.0;
-pub(crate) const NOTIFICATION_TEXT_SCALE: f32 = 0.875;
+/// Whole-size glyphs: the font is a pixel bitmap drawn with nearest
+/// filtering, so any smaller scale drops a column or row from each letter.
+pub(crate) const NOTIFICATION_TEXT_SCALE: f32 = 1.0;
 pub(crate) const NOTIFICATION_ANCHOR_X_FRACTION: f32 = 0.2;
 pub(crate) const NOTIFICATION_ANCHOR_Y_FRACTION: f32 = 0.6;
 
@@ -334,6 +336,10 @@ pub(crate) fn ship_frequency_change_notification(
 }
 
 pub(crate) fn soccer_goal_notification(goal: &SoccerGoal) -> String {
+    // A goal that paid nothing (a bot's, for one) just names the team.
+    if goal.team_points == 0 {
+        return format!("Soccer goal: freq {} scored.", goal.frequency);
+    }
     format!(
         "Soccer goal: freq {} now has {} points.",
         goal.frequency, goal.team_points
@@ -380,6 +386,16 @@ pub(crate) fn flag_victory_notification(victory: &FlagVictory) -> String {
         "Flag victory: freq {} wins {} jackpot points.",
         victory.team, victory.jackpot_points
     )
+}
+
+/// The flag payout line for the viewer's team, as the original client showed
+/// it ("Reward: 12000 points"). Other teams' rewards are not announced.
+pub(crate) fn own_flag_reward_notification(reward: &FlagReward, frequency: u16) -> Option<String> {
+    reward
+        .grants
+        .iter()
+        .find(|grant| grant.team == frequency && grant.points > 0)
+        .map(|grant| format!("Reward: {} points", grant.points))
 }
 
 pub(crate) fn flag_reward_notification(reward: &FlagReward) -> String {
@@ -431,15 +447,33 @@ pub(crate) fn network_objective_status(
         return None;
     }
 
-    let mut status = String::from("Server");
+    let mut status = String::new();
     if !soccer_scores.is_empty() {
-        status.push_str("  Ball");
-        for (frequency, points) in soccer_scores.iter().take(4) {
-            let _ = write!(status, " F{frequency}:{points}");
+        // Teams 0 and 1 are Red and Blue, as the original zone's score box
+        // named them; other teams appear only once they have scored.
+        status.push_str("SCORE");
+        let mut shown = soccer_scores
+            .iter()
+            .filter(|&(&frequency, &points)| frequency < 2 || points > 0);
+        for (frequency, points) in shown.by_ref().take(4) {
+            match frequency {
+                0 => {
+                    let _ = write!(status, "  Red: {points}");
+                }
+                1 => {
+                    let _ = write!(status, "  Blue: {points}");
+                }
+                _ => {
+                    let _ = write!(status, "  F{frequency}: {points}");
+                }
+            }
         }
-        if soccer_scores.len() > 4 {
-            let _ = write!(status, " +{}", soccer_scores.len() - 4);
+        let more = shown.count();
+        if more > 0 {
+            let _ = write!(status, " +{more}");
         }
+    } else {
+        status.push_str("Server");
     }
     if let Some(timer) = koth_timer {
         let _ = write!(status, "  KOTH {}", koth_timer_label(timer));

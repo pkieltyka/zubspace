@@ -18,7 +18,9 @@ test("generated manifest covers shipped files and prioritizes maps then settings
       assert.ok(fs.statSync(name).isFile());
     }
     const lastMap = paths.findLastIndex(p => p.endsWith(".lvl"));
-    const firstArchive = paths.findIndex(p => p.endsWith(".lvz"));
+    // A zone may ship no LVZ archives (17th Parallel); its whole list then precedes them.
+    const archiveIndex = paths.findIndex(p => p.endsWith(".lvz"));
+    const firstArchive = archiveIndex < 0 ? paths.length : archiveIndex;
     assert.ok(lastMap >= 0 && firstArchive > lastMap);
     assert.ok(paths.slice(0, firstArchive).some(p => p.endsWith("arena.conf")));
   }

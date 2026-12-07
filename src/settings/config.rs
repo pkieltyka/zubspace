@@ -50,6 +50,27 @@ pub(crate) fn apply_subgame_settings_text(
     Ok(())
 }
 
+#[cfg(test)]
+mod spectator_setting_tests {
+    use super::arena_tuning_from_subgame_settings_text;
+
+    #[test]
+    fn hide_concealed_is_read_from_the_zone_settings() {
+        let parse = |text| arena_tuning_from_subgame_settings_text(text).unwrap();
+        assert!(!parse("").spectator_hide_concealed);
+        assert!(parse("[Spectator]\nHideConcealed=1\n").spectator_hide_concealed);
+        assert!(!parse("[Spectator]\nHideConcealed=0\n").spectator_hide_concealed);
+        assert!(
+            parse(include_str!("../../assets/zones/17th-parallel/arena.conf"))
+                .spectator_hide_concealed
+        );
+        assert!(
+            !parse(include_str!("../../assets/zones/chaos-zone/arena.conf"))
+                .spectator_hide_concealed
+        );
+    }
+}
+
 #[allow(dead_code)]
 pub(crate) fn arena_tuning_from_subgame_settings_text(text: &str) -> Result<ArenaTuning, String> {
     let mut tuning = ArenaTuning::continuum_skirmish_default();
@@ -164,7 +185,8 @@ fn apply_ship_setting(
         "afterburnerenergy" => {
             ship.afterburner_energy_per_second = parse_nonnegative_f32(value, line_number)? / 10.0
         }
-        "bombthrust" => ship.bomb_recoil_speed = parse_nonnegative_f32(value, line_number)? / 10.0,
+        // Signed: a negative BombThrust pushes the ship forward.
+        "bombthrust" => ship.bomb_recoil_speed = parse_f32(value, line_number)? / 10.0,
         "burstspeed" => ship.burst_speed = parse_nonnegative_f32(value, line_number)? / 10.0,
         "burstshrapnel" => ship.burst_bullet_count = parse_usize(value, line_number)?,
         "turretthrustpenalty" => {
@@ -260,6 +282,9 @@ fn apply_arena_setting(
     line_number: usize,
 ) -> Result<(), String> {
     match (section, key) {
+        ("spectator", "hideconcealed") => {
+            tuning.spectator_hide_concealed = parse_i32(value, line_number)? != 0
+        }
         ("bullet", "bulletdamagelevel") => {
             tuning.bullet_damage = parse_nonnegative_f32(value, line_number)? / 1000.0
         }
@@ -542,6 +567,13 @@ fn parse_usize(value: &str, line_number: usize) -> Result<usize, String> {
         .trim()
         .parse::<usize>()
         .map_err(|_| format!("invalid usize setting on line {line_number}: {value}"))
+}
+
+fn parse_f32(value: &str, line_number: usize) -> Result<f32, String> {
+    value
+        .trim()
+        .parse::<f32>()
+        .map_err(|_| format!("invalid numeric setting on line {line_number}: {value}"))
 }
 
 fn parse_nonnegative_f32(value: &str, line_number: usize) -> Result<f32, String> {

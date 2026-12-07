@@ -18,6 +18,8 @@ unsafe extern "C" {
     fn zub_weapon_admission_event(ptr: *const u8, len: usize) -> i32;
     fn zub_qa_trace_context(ptr: *const u8, len: usize) -> i32;
     fn zub_local_minutes_since_midnight() -> i32;
+    fn zub_load_audio_volumes() -> i32;
+    fn zub_save_audio_volumes(packed: u32);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -124,6 +126,28 @@ pub(crate) fn publish_qa_trace_context(context: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn publish_qa_trace_context(_context: &str) {}
 
+/// The four sound volumes the player last set (each 0-10, packed one per
+/// byte: effects, chat, voice, music), remembered by the page across visits;
+/// `None` before any was set or when the page can't store them.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn load_audio_volumes() -> Option<u32> {
+    let packed = unsafe { zub_load_audio_volumes() };
+    u32::try_from(packed).ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn load_audio_volumes() -> Option<u32> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn save_audio_volumes(packed: u32) {
+    unsafe { zub_save_audio_volumes(packed) }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_audio_volumes(_packed: u32) {}
+
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn local_minutes_since_midnight() -> Option<u16> {
     let minutes = unsafe { zub_local_minutes_since_midnight() };
@@ -203,6 +227,18 @@ pub(crate) fn show_controls() {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn show_controls() {}
 
+/// Shows the zone news panel. `automatic` lets the page skip news this
+/// browser has already seen for the zone; an explicit request always opens.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn show_zone_news(text: &str, automatic: bool) {
+    unsafe extern "C" {
+        fn zub_show_news(ptr: *const u8, len: usize, automatic: i32);
+    }
+    unsafe { zub_show_news(text.as_ptr(), text.len(), i32::from(automatic)) }
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn show_zone_news(_text: &str, _automatic: bool) {}
+
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn toggle_fullscreen() -> bool {
     unsafe { zub_toggle_fullscreen() == 1 }
@@ -249,3 +285,38 @@ pub(crate) fn connection_ping_stats() -> Option<[u32; 5]> {
 pub(crate) fn connection_ping_stats() -> Option<[u32; 5]> {
     None
 }
+
+/// Saved display preference codes. The page keeps each as a small integer in
+/// browser storage; see `zub_pref_get` in `index.html`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DisplayPreference {
+    TextStatus = 1,
+    NameBelowRight = 2,
+    PlayerListVisible = 3,
+    PlayerListRows = 4,
+    PlayerListCompact = 5,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn display_preference(preference: DisplayPreference) -> Option<u16> {
+    unsafe extern "C" {
+        fn zub_pref_get(code: i32) -> i32;
+    }
+    u16::try_from(unsafe { zub_pref_get(preference as i32) }).ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn display_preference(_preference: DisplayPreference) -> Option<u16> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn save_display_preference(preference: DisplayPreference, value: u16) {
+    unsafe extern "C" {
+        fn zub_pref_set(code: i32, value: i32);
+    }
+    unsafe { zub_pref_set(preference as i32, i32::from(value)) }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_display_preference(_preference: DisplayPreference, _value: u16) {}

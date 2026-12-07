@@ -1356,8 +1356,12 @@ fn server_packet_cluster_preserves_reliable_ordering() {
         rx.recv_timeout(Duration::from_secs(1)).unwrap(),
         reliable_ack(1)
     );
-    let second_news = read_reliable_payload_from_channel(&rx);
-    assert_eq!(second_news.first().copied(), Some(SERVER_FILE_TRANSFER));
+    // Id 1 is still processed after id 0, but a second news request inside
+    // `NEWS_REQUEST_INTERVAL` is rate-limited, so no second transfer follows.
+    assert!(
+        rx.recv_timeout(Duration::from_millis(50)).is_err(),
+        "the repeated news request must not resend the news"
+    );
 }
 
 #[test]
@@ -1558,6 +1562,60 @@ fn server_packet_arena_login_name_selects_bundled_zone_when_empty() {
     client.disconnect(&state);
 
     assert_eq!(state.lock().expect("state").config.default_zone, "extreme");
+}
+
+#[test]
+fn server_packet_keeps_an_empty_locked_instance_on_its_zone() {
+    // With switching disabled the instance plays its own zone only, even
+    // with no one playing.
+    let state = Arc::new(Mutex::new(ServerState::default()));
+    assert!(
+        state.lock().unwrap().config.allow_zone_switching,
+        "on by default"
+    );
+    state.lock().unwrap().config.allow_zone_switching = false;
+    let mut beta = connect_and_login(&state, "beta", test_identity_for_name("beta"));
+    let password = beta.read_reliable_payload();
+    assert_eq!(password.first().copied(), Some(0x0a));
+    beta.send_reliable(&state, 1, &arena_login_payload(0, "Extreme"));
+    let rejected = beta.read_reliable_payload();
+    assert_eq!(rejected[0], LOGIN_FAILURE_MESSAGE);
+    assert_eq!(
+        read_fixed_test_string(&rejected[1..]),
+        "ZUBSPACE_ARENA_LOCKED"
+    );
+    beta.disconnect(&state);
+    assert_eq!(state.lock().unwrap().config.default_zone, "chaos-zone");
+}
+
+#[test]
+fn server_packet_refuses_a_zone_another_instance_hosts() {
+    let state = Arc::new(Mutex::new(ServerState::default()));
+    state
+        .lock()
+        .unwrap()
+        .config
+        .remote_zones
+        .push(crate::remote_zones::RemoteZone {
+            id: "extreme".into(),
+            display_name: "Extreme".into(),
+            url: "https://extreme.example.com/".into(),
+            server_url: None,
+        });
+    let mut beta = connect_and_login(&state, "beta", test_identity_for_name("beta"));
+    let password = beta.read_reliable_payload();
+    assert_eq!(password.first().copied(), Some(0x0a));
+
+    // No one is playing, so only the remote declaration can refuse the switch.
+    beta.send_reliable(&state, 1, &arena_login_payload(0, "Extreme"));
+    let rejected = beta.read_reliable_payload();
+    assert_eq!(rejected[0], LOGIN_FAILURE_MESSAGE);
+    assert_eq!(
+        read_fixed_test_string(&rejected[1..]),
+        "ZUBSPACE_ARENA_REMOTE"
+    );
+    beta.disconnect(&state);
+    assert_eq!(state.lock().unwrap().config.default_zone, "chaos-zone");
 }
 
 #[test]
@@ -1826,7 +1884,7 @@ fn wire_login_rejects_normalized_duplicate_name_without_disturbing_original() {
 // Startup-validated descriptor metadata; no map parsing on an HTTP request.
 fn install_public_test_catalog(state: &mut ServerState) {
     state.zone_catalog_json = Some(Arc::from(
-        r#"{"ok":true,"zones":[{"id":"chaos-zone","display_name":"Chaos Zone","map":"bdhadar.lvl"},{"id":"extreme","display_name":"Extreme","map":"doomsy8.lvl"}]}"#,
+        r#"{"ok":true,"zones":[{"id":"chaos-zone","display_name":"Chaos Zone","map":"bdhadar.lvl","listed":true},{"id":"extreme","display_name":"Extreme","map":"doomsy8.lvl","listed":false}]}"#,
     ));
 }
 
@@ -2036,7 +2094,8 @@ fn public_zone_payloads_partition_diagnostics_and_follow_the_active_zone() {
     }
     let zones = public_body(&state, "/v1/zones");
     assert_eq!(zones["total_players"], process["total_players"]);
-    assert_eq!(zones.as_object().unwrap().len(), 2);
+    assert_eq!(zones.as_object().unwrap().len(), 3);
+    assert_eq!(zones["remote_zones"], serde_json::json!([]));
     let roster = public_body(&state, "/v1/players");
     assert_eq!(roster["total_players"], process["total_players"]);
     assert_eq!(roster["players"].as_array().unwrap().len(), 2);
@@ -2111,6 +2170,23 @@ fn public_zone_payloads_partition_diagnostics_and_follow_the_active_zone() {
         state.bots.clear();
         state.initialize_configured_bots();
     }
+    {
+        // A remote declaration is published and unlists the same-id local zone.
+        let mut state = state.lock().unwrap();
+        state.config.remote_zones = vec![crate::remote_zones::RemoteZone {
+            id: "chaos-zone".into(),
+            display_name: "Chaos Zone".into(),
+            url: "https://chaos.example.com/".into(),
+            server_url: Some("https://chaos-server.example.com".into()),
+        }];
+    }
+    let linked = public_body(&state, "/v1/zones");
+    assert_eq!(linked["zones"][0]["listed"], false);
+    assert_eq!(
+        linked["remote_zones"],
+        serde_json::json!([{"id":"chaos-zone","display_name":"Chaos Zone","url":"https://chaos.example.com/","server_url":"https://chaos-server.example.com"}])
+    );
+    state.lock().unwrap().config.remote_zones.clear();
     let switched = public_body(&state, "/v1/zones");
     assert_eq!(switched["zones"][0]["status"], "standby");
     assert_eq!(switched["zones"][0]["total_players"], 0);

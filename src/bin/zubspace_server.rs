@@ -50,6 +50,10 @@ mod combat_timeline_reference_model;
 mod config;
 #[path = "zubspace_server/connection.rs"]
 mod connection;
+#[path = "zubspace_server/remote_zones.rs"]
+mod remote_zones;
+#[path = "zubspace_server/team_play.rs"]
+mod team_play;
 // Measurement policy is being integrated with authenticated RTC probes and
 // the server-owned spectator lifecycle; it is not enforcement by itself.
 #[allow(dead_code)]
@@ -281,6 +285,8 @@ fn main() -> io::Result<()> {
         rtc = %format!("http://{}/v1/rtc/offer", config.listen_addr),
         zone = %config.default_zone,
         zone_bundle_root = %config.zone_bundle_root.as_deref().unwrap_or("embedded-only"),
+        news_dir = %config.news_dir.as_deref().unwrap_or("bundled"),
+        news_dir_kind = %news_dir_kind(config.news_dir.as_deref()),
         allow_zone_overrides = config.allow_zone_overrides,
         max_players = config.max_players,
         bot_count = config.bot_count,
@@ -526,3 +532,22 @@ fn spawn_admin_stdin_reader() -> mpsc::Receiver<String> {
 #[cfg(test)]
 #[path = "zubspace_server/tests.rs"]
 mod tests;
+
+/// How the startup log describes `news_dir`, so a typo shows at once instead
+/// of only on the first news request.
+fn news_dir_kind(news_dir: Option<&str>) -> &'static str {
+    let Some(path) = news_dir.map(std::path::Path::new) else {
+        return "unset";
+    };
+    if path.is_dir() {
+        "directory: <zone id>.txt per zone"
+    } else if path.is_file() {
+        "file: the news for every zone"
+    } else {
+        tracing::warn!(
+            path = %path.display(),
+            "news_dir does not exist; zones send their bundled news"
+        );
+        "missing"
+    }
+}

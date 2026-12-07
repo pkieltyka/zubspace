@@ -529,6 +529,23 @@ fn network_game_event_notifications_are_concise() {
         }),
         "Flag reward: freq 7 +44."
     );
+    let two_teams = FlagReward {
+        grants: vec![
+            FlagRewardGrant {
+                team: 0,
+                points: 480,
+            },
+            FlagRewardGrant {
+                team: 1,
+                points: 240,
+            },
+        ],
+    };
+    assert_eq!(
+        own_flag_reward_notification(&two_teams, 1).as_deref(),
+        Some("Reward: 240 points")
+    );
+    assert_eq!(own_flag_reward_notification(&two_teams, 2), None);
     assert_eq!(
         flag_reward_notification(&FlagReward {
             grants: vec![
@@ -644,7 +661,19 @@ fn network_game_event_notifications_are_concise() {
     scores.insert(4, 7);
     assert_eq!(
         network_objective_status(&scores, Some(111), Some(222), true),
-        Some("Server  Ball F3:12345 F4:7  KOTH 2.2  Personal 1.1  UFO".to_string())
+        Some("SCORE  F3: 12345  F4: 7  KOTH 2.2  Personal 1.1  UFO".to_string())
+    );
+    let two_teams: BTreeMap<u16, u32> = (0..8)
+        .map(|team| (team, 0))
+        .chain([(0, 3), (1, 2)])
+        .collect();
+    assert_eq!(
+        network_objective_status(&two_teams, None, None, false),
+        Some("SCORE  Red: 3  Blue: 2".to_string())
+    );
+    assert_eq!(
+        network_objective_status(&BTreeMap::new(), Some(111), None, false),
+        Some("Server  Personal 1.1".to_string())
     );
 }
 
@@ -678,7 +707,7 @@ fn notifications_trim_to_limit_and_expire() {
 fn notification_layout_matches_reference_game_reference_slots() {
     assert_eq!(NOTIFICATION_LIMIT, 7);
     assert_eq!(NOTIFICATION_LIFETIME, 5.0);
-    assert_eq!(NOTIFICATION_TEXT_SCALE, 0.875);
+    assert_eq!(NOTIFICATION_TEXT_SCALE, 1.0, "whole pixels per glyph");
     assert_eq!(NOTIFICATION_ANCHOR_X_FRACTION, 0.2);
     assert_eq!(NOTIFICATION_ANCHOR_Y_FRACTION, 0.6);
 }

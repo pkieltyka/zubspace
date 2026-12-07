@@ -2,8 +2,10 @@
 
 Zubspace plays like SubSpace / Subspace Continuum: top-down dogfighting in
 large tile maps, eight ships, guns and bombs, special items and randomly
-spawning prizes ("greens"). Play is free-for-all: each player and bot has
-its own frequency, so everyone is hostile to everyone.
+spawning prizes ("greens"). Chaos and Extreme are free-for-all: each player
+and bot has its own frequency, so everyone is hostile to everyone. 17th
+Parallel plays as two teams, with turf flags and soccer
+([Team zones](#team-zones-17th-parallel)).
 
 The game server owns all game state, including movement admission, weapons,
 damage, prizes, scores, spawning and bots. The browser predicts the local
@@ -19,24 +21,44 @@ otherwise, converted to this codebase's units.
 | --- | --- | --- | --- |
 | `chaos-zone` | Chaos Zone | `bdhadar.lvl` + 14 LVZ archives | Listed; the default |
 | `extreme` | Extreme | `doomsy8.lvl` + 8 LVZ archives | Unlisted; open with `?zone=extreme` or `?arena=extreme` |
+| `17th-parallel` | 17th Parallel | `pub.lvl`, no LVZ | Listed |
 
 Each zone lives in `assets/zones/<id>/`: a `zone.bundle` manifest (id, display
 name, map, settings, news and LVZ files with SHA-256 pins), `arena.conf`, the
 map, its LVZ archives and `news.txt`.
 
-- Both zones are embedded in the server binary. A server started with
+- Chaos and Extreme are embedded in the server binary. A server started with
   `zone_bundle_root` also loads bundle directories from disk; a bundle replaces
   the embedded zone of the same id only with `allow_zone_overrides = true` and
   `override=<id>` in its manifest. Extra directories add zones (at most 64).
-  The shipped configurations load `assets/zones` this way.
+  The shipped configurations load `assets/zones` this way, which is how
+  17th Parallel is loaded; a server without `zone_bundle_root` does not have it.
+- The main menu shows a row of zone links, when the server lists more than
+  one zone. Each listed zone is one link with its player count, and the
+  selected one is highlighted; clicking a zone this server plays selects it
+  for Play (its link is the page with `?zone=<id>`). A zone is listed when
+  its `zone.bundle` says `listed=1` (embedded Chaos is listed, embedded
+  Extreme is not). An unlisted zone is still reachable with `?zone=<id>`, and
+  the row then includes it.
 - A server process runs one zone at a time. A join for a different zone
   switches the zone only while no human is in the game; otherwise it is
-  refused with `ZUBSPACE_ARENA_BUSY`.
+  refused with `ZUBSPACE_ARENA_BUSY`, and the menu explains why. A server
+  started with zone switching disabled (`allow_zone_switching = false`)
+  never switches and refuses other zones with `ZUBSPACE_ARENA_LOCKED`. When the
+  selected zone is on standby, the menu says it opens once no one is playing
+  the open zone.
+- Zones hosted by other Zubspace instances appear as links marked ↗, from the
+  server's `[[remote_zone]]` config; clicking one opens that instance. One
+  whose server cannot be reached is grayed out as "(offline)" and cannot be
+  clicked. See [deployment](deployment.md#zones-on-other-instances).
+- The Random button beside the player name fills in a random valid name.
 - The browser downloads and caches the zone files; see
   [Zone file cache](zone-file-cache.md).
 - Chaos settings provenance and Zubspace's changes are in
   [Chaos Zone settings](chaos_zone_settings.md). Extreme's `arena.conf` names
-  its public source in its header.
+  its public source in its header. 17th Parallel's `arena.conf` is converted
+  from that zone's original subgame2 `pub.cfg`; its header lists what the
+  conversion changed.
 - `assets/zones/zone.dat` is the original Continuum zone directory listing,
   kept for reference. Nothing loads it at runtime.
 
@@ -66,8 +88,21 @@ ability the ship allows (toggled off). Bounty starts at the ship's
 start from their ship's `Initial*` values plus `InitialBounty` random prizes,
 as in Continuum.
 
-**Free-for-all.** Players and bots get distinct frequencies. Requests to
-change frequency, including the `=N` chat command, are refused.
+A zone can leave bouncing bullets out of the maxed loadout with a server-only
+section in its `arena.conf`:
+
+```ini
+[MaxedLoadout]
+BouncingBullets=0
+```
+
+Players then earn them as greens (the `BouncingBullets` prize weight). Leaving
+the section out, as Chaos and Extreme do, keeps them in the loadout. 17th
+Parallel sets it.
+
+**Free-for-all.** In Chaos and Extreme, players and bots get distinct
+frequencies. Requests to change frequency, including the `=N` chat command,
+are refused. Team zones work differently ([Team zones](#team-zones-17th-parallel)).
 
 ## Controls
 
@@ -86,7 +121,7 @@ or WASD with `,` `.` `/`. Mapping is in `src/input.rs`
 | Guns | Ctrl, X or `,`; hold to keep firing. X and `,` also fire while Shift is held |
 | Bomb | Tab, Z or `.` |
 | Mine | Shift+Tab, Shift+Z, Shift+`.`, or M |
-| Repel | Q, `` ` ``, `/`, or Shift+Ctrl |
+| Repel | Q, `/`, or Shift+Ctrl |
 | Burst | 1 or Shift+Delete |
 | Rocket | 2 or F3 |
 | Decoy | 3 or F5 |
@@ -100,12 +135,15 @@ or WASD with `,` `.` `/`. Mapping is in `src/input.rs`
 | Place portal, or warp to it | 0 |
 | Place portal | Shift+Insert |
 | Warp | Insert: to your portal if one is placed, otherwise home (needs full energy) |
-| Random warp | Shift+0 |
+| Random warp | Shift+0 or Backspace (Backspace still deletes while chatting) |
 | Attach / detach | F7 |
-| Player list | Hold Space; Up/Down scroll. Flying and firing pause while it is open |
+| Player list | Space shows or hides it, and it stays up while you fly. F2 switches between the full table and a narrow names-and-points view (and shows a hidden list). PgUp/PgDn page it; Shift+PgUp/PgDn show one row fewer or more |
 | Full map | Hold Alt |
 | Chat | Enter |
-| Menu | Esc |
+| Menu | Esc or `` ` `` (backtick, the tilde key). Backtick doesn't take the browser out of full screen, which Esc does in most browsers, and types a backtick while chatting |
+| Controls guide | F1, during play or in the Esc menu (Esc closes it). It shows the keyboard diagram and, below it, every other shortcut: weapon and item aliases, the player list, the Esc menu, spectating, chat and the sound volume commands |
+
+The numpad digits work like the number keys above them, NumLock on or off.
 
 Each key press is recorded with the Shift and Ctrl state at the moment it went
 down, so chords such as Shift+Delete work however quickly they are released.
@@ -115,26 +153,82 @@ Key repeat does not count as a new press.
 
 | Key | Action |
 | --- | --- |
-| Esc | Resume |
+| Esc or `` ` `` | Resume |
 | 1–8 | Change ship |
 | S | Spectate |
 | Q | Leave the zone |
-| K | Controls dialog |
+| K | Controls guide (also F1) |
 | F | Fullscreen |
+| T | Status display: icons, or a text column on the left |
+| N | Ship names: centred above the ship, or at its lower right (a low-energy reading then takes the name's line and the name drops one line) |
+| I | Zone news (any key closes it) |
 | Enter | Close the menu and open chat |
+
+The player list's two views follow the reference game's stat box. The full
+table (452 pixels) shows name, score, wins, losses, rating and average bounty;
+the narrow Points view shows only names and scores, 124 pixels plus 8 per digit
+of the highest score (never fewer than six digits), which suits a list left on
+screen while flying. Names on your frequency (your team in a team zone, and
+always yourself) are yellow and everyone else's are white, as in the reference
+game's stat box; in a free-for-all zone each player has their own frequency, so
+only you are yellow.
+
+When players share a frequency (team play), both views group the list by team
+like the reference game's Team Sort: a dark red header with the frequency as
+four digits, a dashed rule and the team's player count, your own team first,
+then the other teams by frequency, then the spectators under a header with no
+number. In a free-for-all zone the list stays ungrouped.
+
+The player list's visibility, size and view and the T and N choices are saved in the
+browser and apply again next time.
+
+### Zone news
+
+Entering a zone asks the server for its news (`0x0d`, answered with a `0x10`
+file transfer) once the map is ready, and shows it in a panel, as the original
+client's news window did. The panel never takes keyboard focus or blocks
+play: the next key press closes it and still acts in the game (a key already
+held down does not count), and the mouse wheel scrolls it. It opens by itself
+only when this browser has not yet seen that exact news for the zone, so
+edited news opens again and unchanged news stays out of the way; Esc menu I
+always shows it. If the first-play controls guide is open, the news waits for
+it to close.
+
+The text is shown as plain text, never as markup. Bytes are read as Latin-1
+(which covers ASCII), CR LF and CR become line breaks, other control
+characters except tabs are dropped, and at most 64 KiB is shown. Long lines
+wrap and long news scrolls. A zone's news comes from its bundle's `news.txt`,
+or from the server's `news_dir` when the operator supplies one
+([deployment](deployment.md#zone-news)). The server sends the news to one
+connection at most once every five seconds.
 
 ### Spectating
 
 | Action | Keys |
 | --- | --- |
+| Follow a player | Click their name in the player list (Space) |
 | Pan the camera | Arrows or WASD; hold Shift to pan faster. Panning stops following |
 | Follow next player | Ctrl, X or `,` |
 | Follow previous player | Tab, Z or `.` |
-| X-Radar | 8 or End |
+| X-Radar | 8 or End (not in `HideConcealed` zones) |
 | Play again | Esc, then 1–8 |
 
-The first follow press picks the nearest player; later presses step through
-players in id order.
+A spectator follows a player from the start: entering spectator mode picks one
+at random, and the followed player's row is highlighted in the player list.
+The first Ctrl or Tab press picks the nearest player; later presses step
+through players in id order. When the followed player leaves the arena or
+starts spectating, the camera moves to another player at random. When nobody
+can be followed, the camera waits at a random open spot on the map and follows
+the first player who can. Panning turns automatic following off until the
+next follow.
+
+A zone whose `arena.conf` sets `[Spectator] HideConcealed=1` (17th Parallel)
+also keeps cloaked and stealthed players hidden from spectators: they cannot
+be followed, from the list or with Ctrl and Tab, spectators get no X-Radar,
+and a followed player who cloaks or stealths hands the camera to someone else
+at random. The server refuses follow requests for them as well. The Continuum
+settings packet has no room for this setting, so the client reads it from its
+own copy of the zone's `arena.conf`.
 
 ### Chat
 
@@ -151,7 +245,7 @@ sent; Tab completes a name after `/p`.
 | `/s N text`, `/sound N text` | Message with chat sound N (0–255) |
 | `?ping`, `?lag` | Show local RTC connection diagnostics |
 | `?status` | Show recharge, thruster, speed and rotation upgrade percentages and shrapnel |
-| `?sound N`, `?chat N`, `?voice N`, `?music N` | Volume 0–10 (`?sound=N` also works) |
+| `?sound N`, `?chat N`, `?voice N`, `?music N` | Volume 0–10 (`?sound=N` also works). The browser remembers the four volumes for the next visit (`localStorage` key `zubspace.audioVolumes`) |
 
 The server only relays chat; it has no `?` or `*` commands.
 
@@ -191,7 +285,7 @@ The ten 16×16 frames in `ssshield.bm2` repeat once per second.
 
 | Weapon | Notes |
 | --- | --- |
-| Guns | Up to `MaxGuns` levels. Terrier fires two barrels. Multifire adds angled side shots. Bouncing bullets rebound off walls |
+| Guns | Up to `MaxGuns` levels. Terrier fires two barrels. Multifire adds angled side shots. Bouncing bullets rebound off walls. A bullet impact burst (`explode0`) appears where any bullet strikes a ship, and where a non-bouncing bullet strikes a wall |
 | Bombs | Up to `MaxBombs` levels. Proximity bombs also detonate near a target. Exploding bombs release `Shrapnel` fragments. Weasel fires EMP bombs, which pause the victim's recharge, and Lancaster bombs bounce off walls (`BombBounceCount`) |
 | Mines | Bombs laid stationary, up to `MaxMines` per ship |
 | Thor | A bomb that flies through walls |
@@ -246,7 +340,7 @@ The server chooses every spawn point:
 - A candidate tile must fit the ship's hull clear of walls, wormholes and
   hostile bricks. After 100 failed tries the server tries the fallback point;
   if that is blocked, the spawn waits for the next attempt.
-- Random warps (Shift+0) use the central square in every zone, ignoring
+- Random warps (Shift+0 or Backspace) use the central square in every zone, ignoring
   `[Spawn]` regions.
 
 After a death the server respawns the player after `EnterDelay` (hundredths
@@ -288,6 +382,29 @@ weapons go through the same projectile and damage code as players'.
 | --- | --- | --- | --- |
 | `bot_count` | `ZUBSPACE_SERVER_BOT_COUNT` | 0 | 15 |
 | `bot_ship_types` | `ZUBSPACE_SERVER_BOT_SHIP_TYPES` | `"1"` | `"1,4,5,7"` (Warbird, Leviathan, Terrier, Lancaster) |
+| `bots_off_record` | `ZUBSPACE_SERVER_BOTS_OFF_RECORD` | `false` | `false` (the 17th Parallel instance sets `true`) |
+| `bots_earn_no_points` | `ZUBSPACE_SERVER_BOTS_EARN_NO_POINTS` | `false` | `false` (the 17th Parallel instance sets `true`) |
+| `bot_kills_earn_no_points` | `ZUBSPACE_SERVER_BOT_KILLS_EARN_NO_POINTS` | `false` | `false` (the 17th Parallel instance sets `true`) |
+| `friendly_bomb_blasts` | `ZUBSPACE_SERVER_FRIENDLY_BOMB_BLASTS` | `false` | `false` (the 17th Parallel instance sets `true`) |
+
+With `bots_off_record` on, a kill involving a bot, as killer or victim, changes
+nobody's wins or losses: not the person's, not the bot's. Kill points, bounty,
+flag transfer and the kill message are unchanged, so the W and L columns count
+only kills between people.
+
+With `bots_earn_no_points` on, bots gain no points of their own: no kill points
+for their kills, and no flag points from turf payouts or soccer goals. A bot's
+bounty still grows with its kills.
+
+With `bot_kills_earn_no_points` on, killing a bot earns a person no kill points.
+The killer's bounty still grows, as for any kill. With all three settings on,
+as on 17th Parallel, bots neither earn nor give points or wins and losses, and
+the score columns count only play between people.
+
+Bots carry a small robot-head icon before their names, in ship labels and in the
+player list, so they read as bots at a glance; a bot's Decoy carries it too, so
+the icon never gives a Decoy away. Clients know bots by their player ids, which
+start at 768.
 
 Ships are assigned round-robin from `bot_ship_types`. Names come from a pool of
 40, with `Bot N` as a fallback. About half the bots (chosen at random) have
@@ -339,13 +456,109 @@ centre, never in a safe zone.
 The native (non-browser) client build runs an offline sandbox with four local
 bots. The browser client never simulates bots itself.
 
-## Flags and soccer
+## Team zones (17th Parallel)
 
-The server has flag and powerball code, but no shipped zone uses it: neither
-`arena.conf` has an `[Objective]` section and `enable_objectives` is `false`
-in every shipped configuration. Flag and goal tiles in the maps and the
-`[Flag]` and `[Soccer]` settings are inert. Browser tests that need flags use
-the `flag-test` fixture zone in `tests/fixtures/zones/`.
+A zone plays as teams when its `arena.conf` sets `[Team] DesiredTeams` to 2 or
+more. Only 17th Parallel does (2 teams); Chaos and Extreme leave it out and stay
+free-for-all. The server code is `src/bin/zubspace_server/team_play.rs`.
+
+**Teams.** Joining puts you on the team with fewer players in ships (frequency
+0 or 1); bots alternate between the teams. You may switch with `=0` or `=1` in
+chat (`ForceEvenTeams=0`). Teammates' bombs and bullets do not hurt each other,
+and bots fight only the other team. `/v1/zones` reports `free_for_all: false`.
+Team 0 is **Red** and team 1 **Blue**.
+
+**Friendly bomb blasts.** With `friendly_bomb_blasts` on, as on 17th Parallel,
+a bomb or mine still passes through teammates, but when it explodes on an
+enemy its blast damages everyone in range, teammates included. A teammate
+killed that way is a team kill: the killer gets no kill points, no bounty and
+no win, and the victim takes no loss. The same goes for any kill of a
+teammate, whatever the setting. Bullets and shrapnel never hurt teammates,
+and an explosion against a wall damages nobody.
+
+**Turf flags.** With `[Flag] CarryFlags=0` the map's flag tiles are turf
+flags: flying over one claims it for your team at once (the server checks
+authoritative positions: hull plus one pixel against the flag tile, as the
+reference clients do), and it stays your team's colour, through deaths, until
+the other team flies over it. 17th Parallel has 16: the original map's 12 and
+one above and one below each goal. Flag ids follow the order of the flag tiles
+in the `.lvl` file, as clients number them.
+
+**Flag points.** Every `RewardDelay` (centiseconds) of `[Periodic]` and of
+`[Territory]`, each member of a team holding flags who is in a ship and outside
+a safe zone gets `flags held x RewardPoints` (a negative `RewardPoints` is also
+multiplied by the players in ships), credited as flag points. At least
+`RewardMinimumPlayers` players must be in ships, and a team needs
+`RewardBaseFlags` flags. 17th Parallel pays 43 (`[Periodic]`) plus 240
+(`[Territory]`) per flag every minute, so holding flags longer earns more.
+Your team's payout shows as "Reward: N points".
+
+**Soccer.** With `[Soccer] BallCount` above 0, one ball spawns within
+`SpawnRadius` tiles (default 20) of `SpawnX`,`SpawnY` (default the map centre).
+- **Pickup and carry:** flying over the ball picks it up. The Warp key (Insert)
+  shoots it. With `AllowGuns=0` and `AllowBombs=0`, as in 17th Parallel, a
+  carrier can only fly: the gun, bomb and mine keys throw the ball instead of
+  firing, and so do Burst (with guns) and Repel and Thor (with bombs). Decoys
+  still work. The server refuses those weapons from a carrier, human or bot.
+  With either setting at 1 those keys fire as usual. A carried ball is thrown
+  by itself after the ship's `SoccerThrowTime`.
+- **Goals:** `Mode=1` gives each team the goals on its own half. Team 0 scores
+  in the east goals and team 1 in the west ones. On the radar and the full map
+  your own goals are teammate yellow and the other team's are enemy grey-blue.
+- **Scoring:** each goal is +1 to the scorer's team (`CapturePoints=0` counts
+  goals plainly and the game never ends). A negative `Reward` pays that many flag
+  points to each member of the scoring team. A goal a bot scores (by throwing
+  the ball in, or dying with it in a goal) still counts for its team but pays
+  nobody, and its announcement only names the team.
+- **Display:** the score shows as "SCORE  Red: N  Blue: N" at the top left of
+  the HUD, and drops to just below the player list while the list is open.
+  The ball is a red dot on the radar and the full map, loose or carried,
+  drawn over the ships so a carrier's own dot never hides it. A carried
+  ball's updates include its carrier's position, refreshed about once a
+  second, so the dot follows a carrier who is too far away to be sent.
+- **Motion:** between the server's updates (every `SendTime`) the client
+  moves a loose ball with the server's own physics, slowing by the thrower's
+  `SoccerBallFriction` and bouncing off walls, closed doors and enemy bricks.
+
+The ball spawns again at once after a goal. Per-ship pickup range, ball speed,
+friction and throw time come from each ship's `SoccerBallProximity`,
+`SoccerBallSpeed`, `SoccerBallFriction` and `SoccerThrowTime`.
+
+**Bots play the ball.** The bot nearest a free ball on each team chases it; the
+rest keep fighting. A bot carrying the ball follows a route map built when the
+zone loads (costed to keep to the middle of corridors) to the goal its team
+scores in. It shoots within 40 pixels of a goal, or from up to 320 pixels
+when the throw would run straight into a goal tile past no wall or closed
+door. It plans only through doors that stay open for the next half second,
+since a door closing on a ship warps it away. A chaser that can't reach the
+ball in a straight line, such as a ball left inside a goal's walls, follows
+the route map of the goal nearest the ball, provided that goal is within
+about 30 tiles of the ball along the route (a walled-in goal's route leads
+to the team's other goals instead). Failing that it follows the hub route
+below.
+
+**Bots claim turf.** On each team about one bot in four (at least one), other
+than the ball chaser and carrier, heads for the nearest turf flag its team
+doesn't hold, each to a different flag. Each flag has a route map over the
+256 tiles around it, built when the zone loads (about half a megabyte each),
+so these bots find their way into the mazes the flags sit in. The rest keep
+fighting.
+
+**Bots find their way out.** Team zones also build a hub route, leading from
+anywhere on the map to the open floor nearest the centre. A bot whose target
+is more than 480 pixels away and out of straight reach (a pilot, prize or flag
+across the map) follows it until it is about twenty tiles of corridor from the
+hub or nearer its target than the hub, instead of pushing against the nearest
+wall. Route maps count a tile only where a ship fits: some 2x2 block of open
+tiles contains it, and not where its only open blocks meet at diagonally
+opposite corners, a pinch a hull can't get through. A bot steers straight at a
+route waypoint only while its hull can reach it in a straight line; after
+catching a corner or meeting a closed door it steers with wall avoidance,
+which slides it free.
+
+Carry-flag games (`[Objective]` with `Flags`) still need `enable_objectives`;
+no shipped zone has one, and browser tests that need them use the `flag-test`
+fixture zone in `tests/fixtures/zones/`.
 
 ## Audio
 

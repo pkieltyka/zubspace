@@ -1243,10 +1243,11 @@ pub(crate) fn server_zone_catalog_json(zone_maps: &[crate::zone::ZoneMap]) -> St
         .iter()
         .map(|zone| {
             format!(
-                r#"{{"id":"{}","display_name":"{}","map":"{}"}}"#,
+                r#"{{"id":"{}","display_name":"{}","map":"{}","listed":{}}}"#,
                 json_escape(zone.zone_id.as_ref()),
                 json_escape(zone.display_name.as_ref()),
                 json_escape(zone.filename.as_ref()),
+                zone.listed,
             )
         })
         .collect::<Vec<_>>()

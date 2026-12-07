@@ -1087,3 +1087,120 @@ fn falsely_held_map_still_requires_the_original_security_proof() {
         Some(false)
     );
 }
+
+#[test]
+fn news_dir_file_replaces_bundled_news_and_is_read_on_each_request() {
+    use crate::session::{MAX_NEWS_DIR_FILE_BYTES, zone_news_bytes};
+    let dir = std::env::temp_dir().join(format!(
+        "zubspace-news-dir-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("news dir");
+    let bundled: &[u8] = b"Bundled news\n";
+
+    // No directory configured, or no file for this zone: the bundled news.
+    assert_eq!(
+        zone_news_bytes(None, "chaos-zone", bundled).as_ref(),
+        bundled
+    );
+    assert_eq!(
+        zone_news_bytes(Some(&dir), "chaos-zone", bundled).as_ref(),
+        bundled
+    );
+
+    // A file named for the zone replaces it, and an edit applies at once.
+    std::fs::write(dir.join("chaos-zone.txt"), b"Operator news\n").expect("news file");
+    assert_eq!(
+        zone_news_bytes(Some(&dir), "chaos-zone", bundled).as_ref(),
+        b"Operator news\n"
+    );
+    std::fs::write(dir.join("chaos-zone.txt"), b"Edited news\n").expect("news file");
+    assert_eq!(
+        zone_news_bytes(Some(&dir), "chaos-zone", bundled).as_ref(),
+        b"Edited news\n"
+    );
+    // Another zone's file does not leak into this one.
+    assert_eq!(
+        zone_news_bytes(Some(&dir), "extreme", bundled).as_ref(),
+        bundled
+    );
+
+    // A single file, rather than a directory, is the news for every zone.
+    let single = dir.join("all-zones-news.txt");
+    std::fs::write(&single, b"One file for all\n").expect("single news file");
+    for zone in ["chaos-zone", "extreme", "17th-parallel"] {
+        assert_eq!(
+            zone_news_bytes(Some(&single), zone, bundled).as_ref(),
+            b"One file for all\n"
+        );
+    }
+    // A path that does not exist keeps the bundled news.
+    assert_eq!(
+        zone_news_bytes(Some(&dir.join("missing")), "chaos-zone", bundled).as_ref(),
+        bundled
+    );
+
+    // An oversized file is refused in favour of the bundled news.
+    std::fs::write(
+        dir.join("chaos-zone.txt"),
+        vec![b'x'; MAX_NEWS_DIR_FILE_BYTES as usize + 1],
+    )
+    .expect("oversized news");
+    assert_eq!(
+        zone_news_bytes(Some(&dir), "chaos-zone", bundled).as_ref(),
+        bundled
+    );
+
+    // The server sends the override through the normal news transfer.
+    std::fs::write(dir.join("chaos-zone.txt"), b"Served news\n").expect("news file");
+    let state = Arc::new(Mutex::new(ServerState {
+        config: ServerConfig {
+            news_dir: Some(dir.to_string_lossy().into_owned()),
+            ..ServerConfig::default()
+        },
+        ..ServerState::default()
+    }));
+    let (tx, rx) = mpsc::channel();
+    let player_id = register_connection(&state, tx);
+    serve_news_request(&state, player_id);
+    assert_eq!(
+        read_reliable_payload_from_channel(&rx),
+        server_file_transfer(SERVER_NEWS_FILENAME, b"Served news\n")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn repeated_news_requests_are_rate_limited_per_connection() {
+    let state = Arc::new(Mutex::new(ServerState::default()));
+    let (tx, rx) = mpsc::channel();
+    let player_id = register_connection(&state, tx);
+    serve_news_request(&state, player_id);
+    assert_eq!(
+        read_reliable_payload_from_channel(&rx),
+        server_file_transfer(SERVER_NEWS_FILENAME, SERVER_NEWS_BYTES)
+    );
+    serve_news_request(&state, player_id);
+    assert!(
+        rx.recv_timeout(Duration::from_millis(50)).is_err(),
+        "a second request inside the interval must not resend the news"
+    );
+
+    // Once the interval has passed, the connection may ask again.
+    state
+        .lock()
+        .expect("state")
+        .clients
+        .get_mut(&player_id)
+        .expect("client")
+        .news_sent_at = Some(Instant::now() - crate::session::NEWS_REQUEST_INTERVAL);
+    serve_news_request(&state, player_id);
+    assert_eq!(
+        read_reliable_payload_from_channel(&rx),
+        server_file_transfer(SERVER_NEWS_FILENAME, SERVER_NEWS_BYTES)
+    );
+}

@@ -107,6 +107,14 @@ pub(super) fn step_server_bots(
     let center = server_spawn_coordinates(state.zone_map());
     let map = state.zone_map();
     let door_seeds = state.server_door_seeds(server_tick);
+    // The door phase half a second ahead. A door closing on a hull warps the
+    // ship away, so the ball carrier only plans through doors that stay open.
+    let upcoming_door_seeds: Vec<u8> = crate::doors::client_door_simulation_seed_at_tick(
+        Some(state.server_door_state),
+        server_tick.wrapping_add(50),
+    )
+    .into_iter()
+    .collect();
     let blocking_bricks = state
         .active_bricks
         .iter()
@@ -229,7 +237,9 @@ pub(super) fn step_server_bots(
         human_assigned_bot_ids(&state.bots, &human_targets, human_assignment_rotation);
     let surplus_bot_targets = surplus_bot_targets(&bot_targets, &human_assigned_bot_ids);
     let prizes = state.active_hidden_prizes.clone();
-    let objective_targets = objective_targets(&state);
+    let soccer = soccer_plan(&state);
+    let turf_assignments = turf_assignments(&state, &state.zone_map().team_rules, soccer.as_ref());
+    let objective_targets = objective_targets(&state, soccer.is_none());
     let recipient_ids = state
         .clients
         .iter()
@@ -379,7 +389,61 @@ pub(super) fn step_server_bots(
                 )
             })
             .flatten();
+        let hull_radius = crate::arena_settings::arena_ship_radius_pixels(bot.player.ship).max(1.0);
+        let (bot_x, bot_y) = (bot.x, bot.y);
+        // Whether the hull can fly straight to a point, through doors that
+        // are open now and stay open for the next half second.
+        let reachable = |px: f32, py: f32| {
+            let (dx, dy) = (px - bot_x, py - bot_y);
+            let distance = dx.hypot(dy);
+            distance < 1.0
+                || [&door_seeds, &upcoming_door_seeds]
+                    .into_iter()
+                    .all(|seeds| {
+                        bot_hull_segment_is_clear(
+                            bot_x,
+                            bot_y,
+                            dx / distance,
+                            dy / distance,
+                            distance,
+                            hull_radius,
+                            map,
+                            seeds,
+                            &blocking_bricks,
+                        )
+                    })
+        };
+        let soccer_target = soccer.as_ref().and_then(|plan| {
+            plan.target_for(
+                bot.player.id,
+                bot.player.frequency,
+                bot_x,
+                bot_y,
+                &reachable,
+            )
+        });
+        // A bot sent to a turf flag follows the flag's route map once within
+        // its reach, and flies straight at the flag until then.
+        // `Some(true)` when the point is on the route (or the flag is in a
+        // straight line), so the bot can steer straight at it.
+        let turf_target = turf_assignments.get(&bot.player.id).map(|&(index, flag)| {
+            if reachable(flag.0, flag.1) {
+                return (point_target(flag.0, flag.1), true);
+            }
+            map.team_rules
+                .turf_routes
+                .get(index)
+                .and_then(|route| route_waypoint(route, bot_x, bot_y, &reachable))
+                .map_or((point_target(flag.0, flag.1), false), |(tx, ty)| {
+                    (point_target(tx, ty), true)
+                })
+        });
+        let carrying_ball = soccer
+            .as_ref()
+            .is_some_and(|plan| plan.carriers.contains(&bot.player.id));
         let target = safe_escape_target
+            .or(soccer_target)
+            .or(turf_target.map(|(target, _)| target))
             .or_else(|| {
                 objective_targets.iter().copied().min_by(|left, right| {
                     distance_squared(bot.x, bot.y, left.x, left.y)
@@ -402,6 +466,27 @@ pub(super) fn step_server_bots(
                 in_safe_zone: false,
                 status: 0,
             });
+        // A far target behind walls (a pilot or prize across the map, or a
+        // flag outside its route's reach) would leave the bot pushing against
+        // the nearest wall or circling a dead end. In team zones it follows
+        // the hub route out to the open middle first, steering straight at
+        // each waypoint like a routed carrier.
+        let hub_detour = (!escaping_safe
+            && soccer_target.is_none()
+            && turf_target.is_none_or(|(_, on_route)| !on_route)
+            && (target.x - bot_x).hypot(target.y - bot_y) > BOT_HUB_DETOUR_DISTANCE
+            && !reachable(target.x, target.y))
+        .then(|| {
+            hub_waypoint(
+                &map.team_rules,
+                bot_x,
+                bot_y,
+                (target.x, target.y),
+                &reachable,
+            )
+        })
+        .flatten();
+        let target = hub_detour.map_or(target, |(x, y)| point_target(x, y));
 
         // A protected human remains a presentation/navigation target, never a
         // fire target. Approach the exact authority position until the bot is
@@ -470,14 +555,37 @@ pub(super) fn step_server_bots(
         } else {
             direct_orientation
         };
-        let desired_orientation = collision_avoiding_orientation(
-            bot,
-            direct_orientation,
-            combat_aiming,
-            map,
-            &door_seeds,
-            &blocking_bricks,
-        );
+        // A route waypoint (a ball carrier's or chaser's, a turf bot's, or a
+        // hub detour's) is already the farthest route point its hull can
+        // reach in a straight line, so the bot
+        // steers straight at it; generic wall avoidance would only pull it
+        // off the route.
+        let carrier_on_route = ((carrying_ball && soccer_target.is_some())
+            || hub_detour.is_some()
+            || (!escaping_safe
+                && soccer
+                    .as_ref()
+                    .zip(soccer_target.as_ref())
+                    .is_some_and(|(plan, target)| plan.chaser_on_route(bot.player.id, target)))
+            || (!escaping_safe
+                && soccer_target.is_none()
+                && turf_target.is_some_and(|(_, on_route)| on_route)))
+            // A waypoint the hull can't reach in a straight line (the bot
+            // has caught a corner, or a door shut) is steered at with wall
+            // avoidance, which slides the hull off the corner.
+            && reachable(steering_target.x, steering_target.y);
+        let desired_orientation = if carrier_on_route {
+            direct_orientation
+        } else {
+            collision_avoiding_orientation(
+                bot,
+                direct_orientation,
+                combat_aiming,
+                map,
+                &door_seeds,
+                &blocking_bricks,
+            )
+        };
         let navigation_avoiding_wall =
             desired_orientation.to_bits() != direct_steering_orientation.to_bits();
         let current_orientation = bot.orientation;
@@ -497,14 +605,24 @@ pub(super) fn step_server_bots(
         // Brake during the turn; keep authored speed/thrust limits unchanged.
         let turn_remaining =
             ((desired_orientation - orientation + 0.5).rem_euclid(1.0) - 0.5).abs();
-        if hostile_target_approach && turn_remaining > 0.125 && !e2e_stationary_motion {
+        // A ball carrier sheds speed on a sharp turn so it does not overshoot
+        // the route's corners, but only while fast: braking a slow carrier
+        // whose heading keeps shifting near a wall would pin it in place.
+        let carrier_overspeed = carrier_on_route && bot.velocity_x.hypot(bot.velocity_y) > 120.0;
+        if (hostile_target_approach || carrier_overspeed)
+            && turn_remaining > 0.125
+            && !e2e_stationary_motion
+        {
             let brake = 0.92_f32.powf(dt_seconds * 60.0);
             bot.velocity_x *= brake;
             bot.velocity_y *= brake;
         }
         bot.direction = protocol_direction(orientation);
         let (heading_x, heading_y) = canonical_discrete_heading_components(orientation);
-        let stop_distance = if escaping_safe {
+        let stop_distance = if carrier_on_route {
+            // A route always has a next point; a carrier never stops short.
+            0.0
+        } else if escaping_safe {
             8.0
         } else if combat_aiming {
             // Keep closing a visible gap while aiming. Braking anywhere in
@@ -547,7 +665,11 @@ pub(super) fn step_server_bots(
             bot.velocity_x *= 0.96_f32.powf(dt_seconds * 60.0);
             bot.velocity_y *= 0.96_f32.powf(dt_seconds * 60.0);
         }
-        if !e2e_stationary_motion {
+        if carrier_on_route {
+            bot.wall_follow_until_tick = None;
+            bot.wall_follow_x = 0;
+            bot.wall_follow_y = 0;
+        } else if !e2e_stationary_motion {
             release_bot_wall_following_for_clear_route(
                 bot,
                 direct_steering_orientation,
@@ -560,7 +682,7 @@ pub(super) fn step_server_bots(
         clamp_velocity(bot, server_tick);
         let collision =
             move_bot_with_collision(bot, dt_seconds, map, &door_seeds, &blocking_bricks);
-        if !e2e_stationary_motion && !bot.shutdown_active(server_tick) {
+        if !e2e_stationary_motion && !carrier_on_route && !bot.shutdown_active(server_tick) {
             apply_bot_wall_following_impulse(
                 bot,
                 collision,
@@ -740,6 +862,12 @@ pub(super) fn step_server_bots(
             && ready
             && !bot.shutdown_active(server_tick)
             && energy.can_spend_weapon_energy(f32::from(energy_cost))
+            && !(carrying_ball
+                && crate::arena::ball_carrier_weapon_forbidden(
+                    (weapon_data & 0x1f) as u8,
+                    crate::arena_settings::arena_ball_carrier_allows_guns(),
+                    crate::arena_settings::arena_ball_carrier_allows_bombs(),
+                ))
         {
             pending_fires.push(PendingBotFire {
                 bot_id: bot.player.id,
@@ -1521,15 +1649,49 @@ fn bot_hull_segment_is_clear(
         )
     };
     let reject_safe_entry = !in_safe(start_x, start_y);
-    let sample_distance = TILE_SIZE_PX * 0.5;
-    let steps = (distance.max(0.0) / sample_distance).ceil().max(1.0) as usize;
-    (1..=steps).all(|step| {
-        let progress = step as f32 / steps as f32;
-        let x = start_x + heading_x * distance * progress;
-        let y = start_y + heading_y * distance * progress;
+    let distance = distance.max(0.0);
+    let point = |travelled: f32| {
+        (
+            start_x + heading_x * travelled,
+            start_y + heading_y * travelled,
+        )
+    };
+    let clear = |(x, y): (f32, f32)| {
         (!reject_safe_entry || !in_safe(x, y))
             && bot_hull_is_clear(x, y, radius, map, door_seeds, bricks)
-    })
+    };
+    // Every point of the line, not just samples along it: a square hull
+    // moving diagonally can be clear at two samples yet clip a wall corner
+    // between them, and a bot sent along such a line pushes into the corner
+    // for good (17th Parallel's two-tile base gaps leave 2 px either side).
+    // Where the hull grown by a stride (plus a pixel, since the hull test
+    // truncates its centre) is clear, every point within that stride is too,
+    // so open ground keeps the long stride; near walls the line is walked a
+    // quarter pixel at a time. Safe tiles are only tested where the walk
+    // lands, as before.
+    const STRIDE: f32 = TILE_SIZE_PX * 0.5;
+    const FINE: f32 = 0.25;
+    let mut travelled = 0.0;
+    while travelled < distance {
+        let here = point(travelled);
+        let stride = if bot_hull_is_clear(
+            here.0,
+            here.1,
+            radius + STRIDE + 1.0,
+            map,
+            door_seeds,
+            bricks,
+        ) {
+            STRIDE
+        } else {
+            FINE
+        };
+        travelled = (travelled + stride).min(distance);
+        if !clear(point(travelled)) {
+            return false;
+        }
+    }
+    distance > 0.0 || clear(point(0.0))
 }
 
 fn bot_respawn_position(
@@ -1606,7 +1768,336 @@ fn nearest_prize(x: f32, y: f32, prizes: &[crate::state::ServerHiddenPrize]) -> 
         })
 }
 
-fn objective_targets(state: &ServerState) -> Vec<BotTarget> {
+/// Who plays the ball this tick, in a zone with soccer. Only the bot nearest
+/// a free ball on each team chases it, so the rest of the roster keeps
+/// fighting; a bot carrying the ball heads for the goal its team scores in.
+pub(crate) struct SoccerPlan {
+    rules: &'static crate::team_play::ZoneTeamRules,
+    free_balls: Vec<(f32, f32)>,
+    chasers: std::collections::BTreeSet<u16>,
+    carriers: std::collections::BTreeSet<u16>,
+    goals: std::collections::BTreeMap<u16, Vec<(f32, f32)>>,
+}
+
+fn point_target(x: f32, y: f32) -> BotTarget {
+    BotTarget {
+        player_id: None,
+        frequency: None,
+        x,
+        y,
+        velocity_x: 0.0,
+        velocity_y: 0.0,
+        in_safe_zone: false,
+        status: 0,
+    }
+}
+
+fn nearest_point(x: f32, y: f32, points: &[(f32, f32)]) -> Option<(f32, f32)> {
+    points.iter().copied().min_by(|left, right| {
+        distance_squared(x, y, left.0, left.1).total_cmp(&distance_squared(x, y, right.0, right.1))
+    })
+}
+
+/// How far a target behind walls must be before a bot detours along the hub
+/// route rather than steering at it with ordinary wall avoidance.
+const BOT_HUB_DETOUR_DISTANCE: f32 = 480.0;
+
+/// The next point along the hub route, toward the open middle of a team
+/// zone, for a bot at `(x, y)` that can't fly straight at `target`: `None`
+/// once the bot is out in the open (near the hub, or nearer the target than
+/// to the hub), where ordinary steering finds the way.
+fn hub_waypoint(
+    rules: &crate::team_play::ZoneTeamRules,
+    x: f32,
+    y: f32,
+    target: (f32, f32),
+    reachable: &impl Fn(f32, f32) -> bool,
+) -> Option<(f32, f32)> {
+    // Route cost from here to the hub below which the bot counts as out in
+    // the open: about twenty tiles of corridor.
+    const OPEN_GROUND: u16 = 20;
+    let tile = |px: f32, py: f32| {
+        (
+            (px / TILE_SIZE_PX).floor() as i32,
+            (py / TILE_SIZE_PX).floor() as i32,
+        )
+    };
+    let here = tile(x, y);
+    let there = tile(target.0, target.1);
+    let (from_here, from_there) = (
+        rules.hub_route.at(here.0, here.1),
+        rules.hub_route.at(there.0, there.1),
+    );
+    if from_here == u16::MAX || from_here <= OPEN_GROUND || from_here <= from_there {
+        return None;
+    }
+    route_waypoint(&rules.hub_route, x, y, reachable)
+}
+
+/// The point to fly to next along `route` from `(x, y)`: the farthest route
+/// point in a straight line. When even the next step is not, the hull is
+/// pressed against a wall beside a tight gap: line up along one axis first
+/// (a diagonal push into the wall stops dead instead of sliding), then go
+/// through. Never the bot's own tile.
+fn route_waypoint(
+    route: &crate::team_play::RouteMap,
+    x: f32,
+    y: f32,
+    reachable: &impl Fn(f32, f32) -> bool,
+) -> Option<(f32, f32)> {
+    let path = crate::team_play::goal_route_path(route, x, y, 16)?;
+    let first = path.get(1).or(path.last()).copied().map(|(px, py)| {
+        if reachable(px, py) {
+            (px, py)
+        } else if reachable(px, y) {
+            (px, y)
+        } else if reachable(x, py) {
+            (x, py)
+        } else {
+            (px, py)
+        }
+    });
+    path.iter()
+        .skip(1)
+        .rev()
+        .copied()
+        .find(|&(px, py)| reachable(px, py))
+        .or(first)
+}
+
+/// Route cost from a ball to a goal within which a chaser follows that
+/// goal's route to reach it: about thirty tiles of open floor.
+const BALL_NEAR_GOAL_ROUTE_COST: u16 = 48;
+
+impl SoccerPlan {
+    /// Whether a chaser's target is a route waypoint rather than the ball
+    /// itself, so it steers straight at it as a carrier does.
+    fn chaser_on_route(&self, bot_id: u16, target: &BotTarget) -> bool {
+        self.chasers.contains(&bot_id)
+            && !self
+                .free_balls
+                .iter()
+                .any(|&(bx, by)| bx == target.x && by == target.y)
+    }
+
+    /// Where to fly next to reach `target`: straight at it when the hull can,
+    /// otherwise along the route map to the goal nearest it (within 30
+    /// tiles, and only a goal the route reaches from the target's tile within
+    /// about that distance: goals sit behind walls and doors, and some are
+    /// walled in entirely), and
+    /// failing that along the hub route toward the open middle of the map.
+    pub(crate) fn approach(
+        &self,
+        x: f32,
+        y: f32,
+        target: (f32, f32),
+        reachable: &impl Fn(f32, f32) -> bool,
+    ) -> (f32, f32) {
+        if reachable(target.0, target.1) {
+            return target;
+        }
+        let target_tile = (
+            (target.0 / TILE_SIZE_PX).floor() as i32,
+            (target.1 / TILE_SIZE_PX).floor() as i32,
+        );
+        self.goals
+            .iter()
+            .filter_map(|(&team, goals)| {
+                let route = self.rules.goal_routes.get(usize::from(team))?;
+                // A team's route leads to whichever of its goals is nearest
+                // along the route; from beside a walled-in goal that can be
+                // one across the map, which leads away from the ball.
+                if route.at(target_tile.0, target_tile.1) > BALL_NEAR_GOAL_ROUTE_COST {
+                    return None;
+                }
+                let goal = nearest_point(target.0, target.1, goals)?;
+                let distance = distance_squared(target.0, target.1, goal.0, goal.1);
+                (distance <= 480.0 * 480.0).then_some((route, distance))
+            })
+            .min_by(|left, right| left.1.total_cmp(&right.1))
+            .and_then(|(route, _)| route_waypoint(route, x, y, reachable))
+            .or_else(|| hub_waypoint(self.rules, x, y, target, reachable))
+            .unwrap_or(target)
+    }
+
+    /// `reachable(x, y)` says whether the bot's hull can fly straight to a
+    /// point; a carrier aims at the farthest route point it can reach.
+    pub(crate) fn target_for(
+        &self,
+        bot_id: u16,
+        frequency: u16,
+        x: f32,
+        y: f32,
+        reachable: &impl Fn(f32, f32) -> bool,
+    ) -> Option<BotTarget> {
+        if self.carriers.contains(&bot_id) {
+            // Follow the route map toward the goals; with a goal in shooting
+            // range and in a straight line, turn to face it so the shot goes
+            // in; with no route from here, aim straight at the nearest one.
+            let goals = self.goals.get(&frequency)?;
+            let nearest = nearest_point(x, y, goals)?;
+            let in_range = goals
+                .iter()
+                .copied()
+                .filter(|&(gx, gy)| {
+                    distance_squared(x, y, gx, gy)
+                        <= crate::team_play::BOT_SHOT_RANGE * crate::team_play::BOT_SHOT_RANGE
+                        && reachable(gx, gy)
+                })
+                .min_by(|left, right| {
+                    distance_squared(x, y, left.0, left.1)
+                        .total_cmp(&distance_squared(x, y, right.0, right.1))
+                });
+            if let Some((gx, gy)) = in_range {
+                return Some(point_target(gx, gy));
+            }
+            let waypoint = self
+                .rules
+                .goal_routes
+                .get(usize::from(frequency))
+                .and_then(|route| route_waypoint(route, x, y, reachable))
+                .filter(|_| distance_squared(x, y, nearest.0, nearest.1) > 96.0 * 96.0);
+            let (tx, ty) = waypoint.unwrap_or(nearest);
+            return Some(point_target(tx, ty));
+        }
+        if self.chasers.contains(&bot_id) {
+            // A ball out of straight reach, such as one left inside a goal's
+            // walls, is reached along the route map to the goal it lies by.
+            let ball = nearest_point(x, y, &self.free_balls)?;
+            let (tx, ty) = self.approach(x, y, ball, reachable);
+            return Some(point_target(tx, ty));
+        }
+        None
+    }
+}
+
+/// The soccer plan for a team zone playing soccer; `None` everywhere else.
+/// Turf flags bots go to claim, by bot id: the flag's index and centre. Per team about one bot in four
+/// (at least one) heads for a flag its team doesn't hold, a different flag
+/// each, nearest pairs first; a bot chasing or carrying the ball keeps to it.
+/// The rest of the roster keeps fighting.
+pub(crate) fn turf_assignments(
+    state: &ServerState,
+    rules: &crate::team_play::ZoneTeamRules,
+    soccer: Option<&SoccerPlan>,
+) -> std::collections::BTreeMap<u16, (usize, (f32, f32))> {
+    let mut assignments = std::collections::BTreeMap::new();
+    if rules.turf_flags.is_empty() {
+        return assignments;
+    }
+    let owners = state.turf.owners();
+    let flag_center = |&(x, y): &(u16, u16)| {
+        (
+            f32::from(x) * TILE_SIZE_PX + TILE_SIZE_PX / 2.0,
+            f32::from(y) * TILE_SIZE_PX + TILE_SIZE_PX / 2.0,
+        )
+    };
+    for team in 0..u16::from(rules.teams) {
+        let mut bots: Vec<(u16, f32, f32)> = state
+            .bots
+            .iter()
+            .filter(|bot| bot.alive() && bot.player.frequency == team)
+            .filter(|bot| {
+                soccer.is_none_or(|plan| {
+                    !plan.carriers.contains(&bot.player.id)
+                        && !plan.chasers.contains(&bot.player.id)
+                })
+            })
+            .map(|bot| (bot.player.id, bot.x, bot.y))
+            .collect();
+        let team_size = state
+            .bots
+            .iter()
+            .filter(|bot| bot.player.frequency == team)
+            .count();
+        let mut flags: Vec<(usize, (f32, f32))> = rules
+            .turf_flags
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| owners.get(index).copied() != Some(team))
+            .map(|(index, tile)| (index, flag_center(tile)))
+            .collect();
+        for _ in 0..team_size.div_ceil(4) {
+            let Some((bot_index, flag_index)) = (0..bots.len())
+                .flat_map(|b| (0..flags.len()).map(move |f| (b, f)))
+                .min_by(|&(lb, lf), &(rb, rf)| {
+                    let d = |b: usize, f: usize| {
+                        distance_squared(bots[b].1, bots[b].2, flags[f].1.0, flags[f].1.1)
+                    };
+                    d(lb, lf).total_cmp(&d(rb, rf))
+                })
+            else {
+                break;
+            };
+            assignments.insert(bots[bot_index].0, flags[flag_index]);
+            bots.swap_remove(bot_index);
+            flags.swap_remove(flag_index);
+        }
+    }
+    assignments
+}
+
+pub(crate) fn soccer_plan(state: &ServerState) -> Option<SoccerPlan> {
+    let crate::objectives::ServerPowerballProfile::Enabled(profile) =
+        &state.objectives.profile().powerballs
+    else {
+        return None;
+    };
+    let rules = &state.zone_map().team_rules;
+    if !rules.team_play() {
+        return None;
+    }
+    let mut free_balls = Vec::new();
+    let mut carriers = std::collections::BTreeSet::new();
+    for ball in state.objectives.replay().powerballs {
+        match ball.state {
+            crate::objectives::PowerballState::OnMap { x, y, .. } => {
+                free_balls.push((f32::from(x), f32::from(y)));
+            }
+            crate::objectives::PowerballState::Carried { carrier } => {
+                carriers.insert(carrier.player_id());
+            }
+            _ => {}
+        }
+    }
+    let mut chasers = std::collections::BTreeSet::new();
+    if !free_balls.is_empty() {
+        for team in 0..u16::from(rules.teams) {
+            let nearest = state
+                .bots
+                .iter()
+                .filter(|bot| bot.alive() && bot.player.frequency == team)
+                .filter(|bot| !carriers.contains(&bot.player.id))
+                .min_by(|left, right| {
+                    let distance = |bot: &&crate::state::ServerBot| {
+                        nearest_point(bot.x, bot.y, &free_balls)
+                            .map_or(f32::MAX, |(x, y)| distance_squared(bot.x, bot.y, x, y))
+                    };
+                    distance(left).total_cmp(&distance(right))
+                });
+            if let Some(bot) = nearest {
+                chasers.insert(bot.player.id);
+            }
+        }
+    }
+    let goals = (0..u16::from(rules.teams))
+        .map(|team| {
+            (
+                team,
+                crate::team_play::scoring_goal_centers(rules, team, profile.policy.soccer_mode),
+            )
+        })
+        .collect();
+    Some(SoccerPlan {
+        rules,
+        free_balls,
+        chasers,
+        carriers,
+        goals,
+    })
+}
+
+fn objective_targets(state: &ServerState, include_balls: bool) -> Vec<BotTarget> {
     let mut targets = Vec::new();
     for flag in state.objectives.replay().flags {
         if let crate::objectives::FlagState::OnMap { x, y, .. } = flag.state {
@@ -1622,7 +2113,13 @@ fn objective_targets(state: &ServerState) -> Vec<BotTarget> {
             });
         }
     }
-    for ball in state.objectives.replay().powerballs {
+    for ball in state
+        .objectives
+        .replay()
+        .powerballs
+        .into_iter()
+        .filter(|_| include_balls)
+    {
         if let crate::objectives::PowerballState::OnMap { x, y, .. } = ball.state {
             targets.push(BotTarget {
                 player_id: None,
@@ -3070,6 +3567,102 @@ mod tests {
     }
 
     #[test]
+    fn bot_navigation_never_accepts_a_line_that_clips_a_two_tile_gap_corner() {
+        // 17th Parallel's right base: row 426 is "####..###..###..####" from
+        // tile 853, two-tile gaps a 28 px hull clears by 2 px either side.
+        let map = &crate::zone::test_map_from_lvl("assets/zones/17th-parallel/pub.lvl");
+        let solid = |x: usize| crate::zone::solid_tile(map.tiles[426 * crate::zone::MAP_TILES + x]);
+        assert!((853..=856).all(solid) && !solid(857) && !solid(858) && solid(859));
+        let radius = 14.0;
+        let bricks = Default::default();
+        let exact = |(sx, sy): (f32, f32), (ex, ey): (f32, f32)| {
+            let steps = ((ex - sx).hypot(ey - sy) * 10.0).ceil().max(1.0) as usize;
+            (0..=steps).all(|step| {
+                let t = step as f32 / steps as f32;
+                bot_hull_is_clear(
+                    sx + (ex - sx) * t,
+                    sy + (ey - sy) * t,
+                    radius,
+                    map,
+                    &[],
+                    &bricks,
+                )
+            })
+        };
+        let sampled_every_8px = |(sx, sy): (f32, f32), (ex, ey): (f32, f32)| {
+            let distance = (ex - sx).hypot(ey - sy);
+            let steps = (distance / 8.0).ceil().max(1.0) as usize;
+            (1..=steps).all(|step| {
+                let t = step as f32 / steps as f32;
+                bot_hull_is_clear(
+                    sx + (ex - sx) * t,
+                    sy + (ey - sy) * t,
+                    radius,
+                    map,
+                    &[],
+                    &bricks,
+                )
+            })
+        };
+        let gap_centre = 858.0 * TILE_SIZE_PX;
+        let mut old_check_cut_a_corner = false;
+        for start_dx in (-48..=48).step_by(3) {
+            for start_row in [420.5_f32, 422.0, 423.5] {
+                for end_dx in (-6..=6).step_by(1) {
+                    for end_row in [428.5_f32, 431.0, 435.0] {
+                        let start = (gap_centre + start_dx as f32, start_row * TILE_SIZE_PX);
+                        let end = (gap_centre + end_dx as f32, end_row * TILE_SIZE_PX);
+                        if !bot_hull_is_clear(start.0, start.1, radius, map, &[], &bricks)
+                            || !bot_hull_is_clear(end.0, end.1, radius, map, &[], &bricks)
+                        {
+                            continue;
+                        }
+                        let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+                        let distance = dx.hypot(dy);
+                        let accepted = bot_hull_segment_is_clear(
+                            start.0,
+                            start.1,
+                            dx / distance,
+                            dy / distance,
+                            distance,
+                            radius,
+                            map,
+                            &[],
+                            &bricks,
+                        );
+                        let really_clear = exact(start, end);
+                        assert!(
+                            !accepted || really_clear,
+                            "accepted a line that clips the gap: {start:?} -> {end:?}"
+                        );
+                        old_check_cut_a_corner |= sampled_every_8px(start, end) && !really_clear;
+                    }
+                }
+            }
+        }
+        assert!(
+            old_check_cut_a_corner,
+            "the old 8 px sampling accepted at least one corner-clipping line"
+        );
+        // Straight down the centre line still goes through.
+        let (start, end) = (
+            (gap_centre, 420.5 * TILE_SIZE_PX),
+            (gap_centre, 435.0 * TILE_SIZE_PX),
+        );
+        assert!(bot_hull_segment_is_clear(
+            start.0,
+            start.1,
+            0.0,
+            1.0,
+            end.1 - start.1,
+            radius,
+            map,
+            &[],
+            &bricks,
+        ));
+    }
+
+    #[test]
     fn bot_navigation_probe_rejects_a_clear_endpoint_beyond_an_intervening_wall() {
         let map = crate::zone::zone_map_for_id("extreme").expect("embedded Extreme map");
         let blocked = |x: usize, y: usize| {
@@ -4228,5 +4821,67 @@ mod configured_ship_lifecycle_tests {
                 crate::arena_settings::arena_ship_max_speed_pixels_per_second(ship as u8)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod turf_assignment_tests {
+    use super::*;
+
+    #[test]
+    fn about_one_bot_in_four_per_team_goes_to_a_different_flag_its_team_does_not_hold() {
+        let mut state = ServerState::new(crate::config::ServerConfig {
+            bot_count: 8,
+            ..crate::config::ServerConfig::default()
+        });
+        state.initialize_configured_bots();
+        // Team 0: bots 0..5 along y = 100; team 1: bots 5..8.
+        for (index, bot) in state.bots.iter_mut().enumerate() {
+            bot.player.frequency = u16::from(index >= 5);
+            bot.x = (100 + index as u16 * 10) as f32 * TILE_SIZE_PX;
+            bot.y = 100.0 * TILE_SIZE_PX;
+        }
+        let rules = crate::team_play::ZoneTeamRules {
+            teams: 2,
+            turf_flags: vec![(100, 90), (110, 90), (170, 90)],
+            ..crate::team_play::ZoneTeamRules::default()
+        };
+        let center = |(x, y): (u16, u16)| {
+            (
+                f32::from(x) * TILE_SIZE_PX + TILE_SIZE_PX / 2.0,
+                f32::from(y) * TILE_SIZE_PX + TILE_SIZE_PX / 2.0,
+            )
+        };
+        let ids: Vec<u16> = state.bots.iter().map(|bot| bot.player.id).collect();
+
+        let assignments = turf_assignments(&state, &rules, None);
+        // Five team-0 bots send two, three team-1 bots send one, each to the
+        // nearest free flag.
+        assert_eq!(assignments.len(), 3);
+        assert_eq!(assignments[&ids[0]], (0, center((100, 90))));
+        assert_eq!(assignments[&ids[1]], (1, center((110, 90))));
+        assert_eq!(assignments[&ids[7]], (2, center((170, 90))));
+
+        // Once team 0 holds flag 0, its nearest bot heads for another flag.
+        state.turf = crate::team_play::TurfState::default();
+        crate::team_play::step_turf_with_rules(&mut state, &rules, 100);
+        state.bots[0].x = 100.0 * TILE_SIZE_PX + 8.0;
+        state.bots[0].y = 90.0 * TILE_SIZE_PX + 8.0;
+        crate::team_play::step_turf_with_rules(&mut state, &rules, 101);
+        assert_eq!(state.turf.owners()[0], 0);
+        let assignments = turf_assignments(&state, &rules, None);
+        assert!(
+            assignments
+                .iter()
+                .filter(|(id, _)| ids[..5].contains(id))
+                .all(|(_, &(flag, _))| flag != 0)
+        );
+
+        // A zone without turf flags sends nobody.
+        let no_turf = crate::team_play::ZoneTeamRules {
+            teams: 2,
+            ..crate::team_play::ZoneTeamRules::default()
+        };
+        assert!(turf_assignments(&state, &no_turf, None).is_empty());
     }
 }

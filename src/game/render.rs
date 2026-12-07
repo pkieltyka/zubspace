@@ -5,6 +5,7 @@ mod client_debug;
 mod debug;
 mod effects;
 mod hud;
+pub(in crate::game) use hud::PlayerListView;
 mod lvz;
 mod objects;
 mod radar;
