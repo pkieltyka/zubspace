@@ -907,6 +907,19 @@ fn bots_off_record_is_off_by_default_and_on_for_the_17th_parallel_instance() {
     assert!(config.bots_earn_no_points);
     assert!(config.bot_kills_earn_no_points);
     assert!(config.friendly_bomb_blasts);
+    assert!(config.persistent_points && config.bounty_records);
+    assert!(config.stats_file.is_some());
+    assert!(config.validate().is_ok());
+    let default = ServerConfig::default();
+    assert!(!default.persistent_points && !default.bounty_records);
+    assert!(default.stats_file.is_none());
+    let mut without_file = ServerConfig {
+        persistent_points: true,
+        ..ServerConfig::default()
+    };
+    assert!(without_file.validate().is_err(), "a store needs its file");
+    without_file.stats_file = Some("/tmp/stats.json".into());
+    assert!(without_file.validate().is_ok());
     assert!(!ServerConfig::default().friendly_bomb_blasts);
     assert!(!ServerConfig::default().bots_earn_no_points);
     assert!(!ServerConfig::default().bot_kills_earn_no_points);
@@ -924,6 +937,8 @@ fn bots_off_record_is_off_by_default_and_on_for_the_17th_parallel_instance() {
         assert!(!config.bots_earn_no_points, "{shipped}");
         assert!(!config.bot_kills_earn_no_points, "{shipped}");
         assert!(!config.friendly_bomb_blasts, "{shipped}");
+        assert!(!config.persistent_points, "{shipped}");
+        assert!(!config.bounty_records, "{shipped}");
     }
 }
 

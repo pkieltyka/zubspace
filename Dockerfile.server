@@ -79,6 +79,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --system --create-home --uid 10001 zubspace
+# Writable home for an operator's stats_file (persistent monthly points and
+# bounty records). Mount a volume here to keep it across container rebuilds.
+RUN mkdir -p /var/lib/zubspace && chown zubspace:zubspace /var/lib/zubspace
 
 WORKDIR /app
 

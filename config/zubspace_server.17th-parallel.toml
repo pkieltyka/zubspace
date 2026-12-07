@@ -36,6 +36,12 @@ bot_kills_earn_no_points = true
 # A bomb blast also damages the bomber's teammates, as in the original zone.
 # Killing a teammate this way earns nothing and changes no wins or losses.
 friendly_bomb_blasts = true
+# Players' points, wins and losses survive restarts, and each ship's highest
+# bounties this month are kept for ?bounty. Both clear at the start of each
+# UTC month. Off unless set; both need stats_file (instance).
+stats_file = "/tmp/zubspace-17th-parallel-stats.json"
+persistent_points = true
+bounty_records = true
 
 # Fixed server update rate in Hz. At 60 Hz the server drains queued positions,
 # batches relays, advances server-owned bots, and runs timed cleanup about every

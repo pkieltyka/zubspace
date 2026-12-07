@@ -63,8 +63,14 @@ mod connection_quality;
 mod connection_quality_protocol;
 #[path = "../continuum.rs"]
 mod continuum;
+#[path = "zubspace_server/damage_loss.rs"]
+mod damage_loss;
 #[path = "../protocol/forced_spectator.rs"]
 mod forced_spectator_protocol;
+#[path = "zubspace_server/monthly.rs"]
+mod monthly;
+#[path = "zubspace_server/server_commands.rs"]
+mod server_commands;
 #[path = "zubspace_server/spawn_idle.rs"]
 mod spawn_idle;
 #[path = "../spectator_view.rs"]
@@ -276,6 +282,11 @@ fn main() -> io::Result<()> {
         .lock()
         .expect("server state should not be poisoned")
         .initialize_configured_bots();
+    monthly::load(
+        &mut state.lock().expect("server state should not be poisoned"),
+        std::time::SystemTime::now(),
+    )
+    .map_err(|err| std::io::Error::other(err))?;
     let _metrics_listener = observability::start_metrics_listener(&state, started_at)?;
     info!(
         bind = %config.listen_addr,

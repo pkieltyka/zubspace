@@ -107,6 +107,9 @@ pub(crate) fn relay_death(state: &Arc<Mutex<ServerState>>, killed_id: u16, paylo
             return;
         }
         killed.alive = false;
+        if killer_id != killed_id {
+            killed.spawn_idle.killed_by_player();
+        }
         killed.respawn_at_tick = Some(crate::continuum::continuum_tick_add(
             crate::wire::current_tick(),
             crate::arena_settings::arena_respawn_delay_ticks(),

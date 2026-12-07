@@ -50,7 +50,7 @@ This file records the local workflow for Codex-style agents working in this repo
   The smoke overlays only listeners and the matching healthcheck; shipped
   Compose defaults, images, host networking and acceptance assertions remain.
 - Browser E2E tests: `make test-e2e-combat`, `make test-e2e-snapshot-loss`,
-  `make test-e2e-spawn-idle` (real two-minute inactive spawn, active-life exemption and immediate return),
+  `make test-e2e-spawn-idle` (real two-minute idle life kept alive, genuine kill then forced spectator, immediate return),
   `make test-e2e-thor-proximity` (stock Chaos Thor sensor and real offset primary damage),
   `make test-e2e-input-recovery`, `make test-e2e-firefox-input-recovery`,
   `make test-e2e-movement-correction`,

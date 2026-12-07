@@ -18,6 +18,14 @@ max_players = 500
 # Full stats, weapons, inventory and allowed capabilities at every spawn.
 # Independent of the arena's InitialBounty (30 in Chaos).
 maxed_spawn_loadout = true
+# Persistent monthly stores, off by default. persistent_points keeps players'
+# points, wins and losses across restarts; bounty_records keeps each ship's
+# highest bounties for ?bounty. Both clear at the start of each UTC month and
+# need stats_file, the JSON file they are kept in (the container image owns
+# /var/lib/zubspace for it).
+stats_file = ""
+persistent_points = false
+bounty_records = false
 # At 15 bots, the AI mix is 3 Hard / 5 Medium / 7 Easy; tiers persist across respawns.
 bot_count = 3
 # Ship numbers 1–8, distributed evenly across the total bot_count.

@@ -260,6 +260,13 @@ impl Game {
         let Some(message) = self.chat.submit_input() else {
             return;
         };
+        // `?` commands are never public chat: echo them to this player alone,
+        // in purple, then answer them here or send them to the server.
+        let command = crate::chat::is_chat_command(&message);
+        if command {
+            self.chat
+                .push_message(message.trim().to_string(), TextColor::Purple);
+        }
         match parse_audio_volume_command(&message) {
             Ok(Some(command)) => {
                 let notification = self.apply_audio_volume_command(command.category, command.value);
@@ -278,6 +285,18 @@ impl Game {
                     match parse_frequency_change_input(&message) {
                         Ok(Some(frequency)) if gameplay_ready => self.change_frequency(frequency),
                         Ok(Some(_)) => self.push_notification("Gameplay is not ready.", ORANGE),
+                        Ok(None) if command => {
+                            if self.networked_play {
+                                self.send_local_chat_message(
+                                    &crate::protocol::ChatMessageRequest::public(message.trim()),
+                                );
+                            } else {
+                                self.push_notification(
+                                    "Server commands need a connection to a server.",
+                                    ORANGE,
+                                );
+                            }
+                        }
                         Ok(None) => {
                             match parse_local_chat_input_with_resolver(&message, |target| {
                                 self.resolve_private_chat_target(target)

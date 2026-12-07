@@ -105,6 +105,26 @@ pub(crate) fn team_settings_from_bundle(
         .map_err(|err| format!("arena settings for zone {zone_id:?} are invalid: {err}"))
 }
 
+pub(crate) fn buy_rules_from_bundle(
+    zone_id: &str,
+    bytes: &[u8],
+) -> Result<Option<crate::server_commands::BuyRules>, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|err| format!("arena settings for zone {zone_id:?} are not UTF-8: {err}"))?;
+    profile::server_buy_rules(text)
+        .map_err(|err| format!("arena settings for zone {zone_id:?} are invalid: {err}"))
+}
+
+pub(crate) fn damage_loss_rules_from_bundle(
+    zone_id: &str,
+    bytes: &[u8],
+) -> Result<Option<crate::damage_loss::DamageLossRules>, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|err| format!("arena settings for zone {zone_id:?} are not UTF-8: {err}"))?;
+    profile::server_damage_loss_rules(text)
+        .map_err(|err| format!("arena settings for zone {zone_id:?} are invalid: {err}"))
+}
+
 pub(crate) fn brick_span_from_bundle(zone_id: &str, bytes: &[u8]) -> Result<u8, String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|err| format!("arena settings for zone {zone_id:?} are not UTF-8: {err}"))?;
@@ -560,6 +580,20 @@ pub(crate) fn arena_brick_span() -> u8 {
         .get(ACTIVE_SETTINGS_PROFILE.load(Ordering::Acquire))
         .map(|zone| zone.brick_span)
         .expect("active brick-span profile must name a loaded zone")
+}
+
+/// The active zone's `[Buy]` rules, when it sells anything.
+pub(crate) fn arena_buy_rules() -> Option<crate::server_commands::BuyRules> {
+    crate::zone::server_zone_maps()
+        .get(ACTIVE_SETTINGS_PROFILE.load(Ordering::Acquire))
+        .and_then(|zone| zone.buy_rules.clone())
+}
+
+/// The active zone's `[DamageLoss]` rules, when it authors them.
+pub(crate) fn arena_damage_loss_rules() -> Option<crate::damage_loss::DamageLossRules> {
+    crate::zone::server_zone_maps()
+        .get(ACTIVE_SETTINGS_PROFILE.load(Ordering::Acquire))
+        .and_then(|zone| zone.damage_loss.clone())
 }
 
 /// Whether the active zone's maxed spawn loadout includes bouncing bullets

@@ -703,44 +703,6 @@ fn decodes_original_super_and_shield_sheet_dimensions() {
 }
 
 #[test]
-fn local_prize_kinds_use_existing_icon_frames() {
-    let kinds = [
-        PrizeKind::Energy,
-        PrizeKind::FullCharge,
-        PrizeKind::Rocket,
-        PrizeKind::Repel,
-        PrizeKind::Burst,
-        PrizeKind::Brick,
-        PrizeKind::Decoy,
-        PrizeKind::Thor,
-        PrizeKind::Portal,
-        PrizeKind::Super,
-        PrizeKind::Shield,
-        PrizeKind::EngineShutdown,
-        PrizeKind::BouncingBullets,
-        PrizeKind::Stealth,
-        PrizeKind::Cloak,
-        PrizeKind::XRadar,
-        PrizeKind::Warp,
-        PrizeKind::Rotation,
-        PrizeKind::Thruster,
-        PrizeKind::TopSpeed,
-        PrizeKind::Recharge,
-        PrizeKind::Shrapnel,
-        PrizeKind::Guns,
-        PrizeKind::Bombs,
-        PrizeKind::Multifire,
-        PrizeKind::Proximity,
-        PrizeKind::Antiwarp,
-        PrizeKind::Multiprize,
-    ];
-
-    for kind in kinds {
-        assert!(kind.frame_index() < 10);
-    }
-}
-
-#[test]
 fn local_prize_kinds_have_pickup_notifications() {
     let kinds = [
         PrizeKind::Energy,

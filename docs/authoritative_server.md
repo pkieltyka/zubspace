@@ -661,7 +661,10 @@ movement stats, weapons and statuses to the ship's maximums. See
 
 Damage loss runs inside the damage transaction. It removes one prize from the
 victim of a non-lethal hit, but only when the victim has bounty and less than
-full energy.
+full energy. A zone with a `[DamageLoss]` section replaces that roll with an
+energy-based chance that removes only items the victim owns
+(`src/bin/zubspace_server/damage_loss.rs`, described in
+[`gameplay.md`](gameplay.md#monthly-points-bounty-records-and-buying)).
 
 A damage loss that changes rotation, thrust, speed or recharge applies on the
 server at once, while the victim's browser keeps its previous values until the

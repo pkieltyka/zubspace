@@ -116,6 +116,7 @@ fn network_notice_accent_color(color: TextColor) -> Color {
         TextColor::DarkRed => Color::from_rgba(235, 70, 60, 255),
         TextColor::Blue => Color::from_rgba(90, 155, 235, 255),
         TextColor::White => Color::from_rgba(210, 220, 230, 255),
+        TextColor::Purple => Color::from_rgba(181, 132, 239, 255),
     }
 }
 

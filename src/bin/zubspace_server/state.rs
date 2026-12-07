@@ -531,6 +531,8 @@ pub(crate) struct ClientHandle {
     pub(crate) snapshot_holds: std::collections::HashMap<u16, u8>,
     pub(crate) maxed_spawn_loadout: bool,
     pub(crate) spawn_idle: crate::spawn_idle::SpawnIdleTracker,
+    /// The (ship, bounty) last checked against the monthly bounty records.
+    pub(crate) bounty_noted: Option<(u8, u16)>,
     pub(crate) session_summary: crate::session_summary::SessionSummary,
     pub(crate) quality_warnings: crate::connection_quality::QualityWarnings,
     /// Internal transport incarnation. Unlike the reusable Continuum player
@@ -1489,6 +1491,11 @@ pub(crate) struct ServerState {
     pub(crate) next_hidden_prize_spawn_at_tick: Option<u32>,
     pub(crate) claimed_prizes: HashMap<u32, ServerPrizeReceipt>,
     pub(crate) identity_stats: HashMap<String, PlayerStats>,
+    /// Opt-in persistent monthly points and bounty records (`monthly.rs`).
+    pub(crate) monthly: crate::monthly::MonthlyStore,
+    /// When each player identity last bought each `?buy` item.
+    pub(crate) buy_cooldowns:
+        HashMap<(String, crate::server_commands::BuyItem), std::time::Instant>,
     pub(crate) visibility_index: VisibilityIndex,
     pub(crate) pending_position_inputs: PositionInputQueues,
     /// Transient handoff from position/weapon authority to the tick

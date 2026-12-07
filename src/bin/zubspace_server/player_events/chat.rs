@@ -34,6 +34,22 @@ pub(crate) fn relay_chat_at(
 
     let chat_type = request[1];
     let target = u16::from_le_bytes([request[3], request[4]]);
+    // A `?` line in public or team chat is a server command: it is answered
+    // privately and never relayed.
+    if chat_type != CHAT_TYPE_PRIVATE {
+        let message = read_capped_c_string(&request[5..], crate::chat_limits::CHAT_MAX_BYTES);
+        if crate::server_commands::is_command(&message) {
+            let mut state = state.lock().expect("server state should not be poisoned");
+            if state
+                .clients
+                .get(&sender_id)
+                .is_some_and(|client| client.joined)
+            {
+                crate::server_commands::handle(&mut state, sender_id, &message, now);
+            }
+            return;
+        }
+    }
     match chat_type {
         CHAT_TYPE_PUBLIC => broadcast_reliable_to_joined(state, packet),
         CHAT_TYPE_TEAM => relay_team_chat(state, sender_id, &packet),

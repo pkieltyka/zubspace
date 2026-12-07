@@ -44,6 +44,8 @@ pub struct ChatMessageRequest {
 
 impl ChatMessageRequest {
     pub(crate) const TYPE: u8 = 0x06;
+    /// A server arena message: no sender, shown without a name.
+    pub(crate) const ARENA_TYPE: u8 = 0;
     #[allow(dead_code)]
     pub(crate) const PUBLIC_TYPE: u8 = 2;
     pub(crate) const TEAM_TYPE: u8 = 3;

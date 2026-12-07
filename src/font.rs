@@ -8,6 +8,8 @@ pub(crate) enum TextColor {
     Blue,
     DarkRed,
     Yellow,
+    /// The font's fuchsia row, a light purple: server `?` commands.
+    Purple,
 }
 
 impl TextColor {
@@ -18,6 +20,7 @@ impl TextColor {
             Self::Blue => 2,
             Self::DarkRed => 3,
             Self::Yellow => 4,
+            Self::Purple => 5,
         }
     }
 }

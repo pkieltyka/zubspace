@@ -618,7 +618,11 @@ impl WeaponInventory {
 fn adjusted_consumable_count(current: u8, max: u8, negative: bool) -> u8 {
     if negative {
         current.saturating_sub(1)
+    } else if current >= max {
+        // A green never lowers a count: an item bought with `?buy` may sit
+        // above the ship's own maximum, even where that maximum is zero.
+        current
     } else {
-        current.saturating_add(1).min(max)
+        current.saturating_add(1)
     }
 }

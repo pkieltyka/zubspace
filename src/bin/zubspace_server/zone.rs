@@ -88,6 +88,10 @@ pub(crate) struct ZoneMap {
     pub(crate) brick_span: u8,
     /// `[MaxedLoadout] BouncingBullets` from the zone's arena.conf.
     pub(crate) maxed_loadout_bouncing: bool,
+    /// `[Buy]` from the zone's arena.conf: what `?buy` sells, if anything.
+    pub(crate) buy_rules: Option<crate::server_commands::BuyRules>,
+    /// `[DamageLoss]` from the zone's arena.conf.
+    pub(crate) damage_loss: Option<crate::damage_loss::DamageLossRules>,
     /// Teams, turf flags and flag payouts (`crate::team_play`).
     pub(crate) team_rules: crate::team_play::ZoneTeamRules,
     pub(crate) resource_usage: ZoneCatalogUsage,
@@ -320,6 +324,9 @@ fn build_zone_map_parts(
     let brick_span = crate::arena_settings::brick_span_from_bundle(id.as_ref(), settings_bytes)?;
     let maxed_loadout_bouncing =
         crate::arena_settings::maxed_loadout_bouncing_from_bundle(id.as_ref(), settings_bytes)?;
+    let buy_rules = crate::arena_settings::buy_rules_from_bundle(id.as_ref(), settings_bytes)?;
+    let damage_loss =
+        crate::arena_settings::damage_loss_rules_from_bundle(id.as_ref(), settings_bytes)?;
     let team_rules = crate::arena_settings::team_settings_from_bundle(id.as_ref(), settings_bytes)?
         .into_rules(
             crate::team_play::flag_tiles_in_file_order(
@@ -468,6 +475,8 @@ fn build_zone_map_parts(
         settings_packet: Cow::Owned(settings_packet),
         brick_span,
         maxed_loadout_bouncing,
+        buy_rules,
+        damage_loss,
         team_rules,
         resource_usage: ZoneCatalogUsage {
             source: source_bytes,
@@ -1654,6 +1663,8 @@ pub(crate) fn test_map_from_lvl(relative_path: &str) -> ZoneMap {
             .into(),
         brick_span: 10,
         maxed_loadout_bouncing: true,
+        buy_rules: None,
+        damage_loss: None,
         team_rules: Default::default(),
         resource_usage: Default::default(),
     }
@@ -2344,6 +2355,8 @@ mod dynamic_zone_identity_tests {
             settings_packet: Cow::Borrowed(&[]),
             brick_span: 1,
             maxed_loadout_bouncing: true,
+            buy_rules: None,
+            damage_loss: None,
             team_rules: Default::default(),
             resource_usage: usage,
         }

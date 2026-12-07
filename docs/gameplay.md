@@ -246,8 +246,18 @@ sent; Tab completes a name after `/p`.
 | `?ping`, `?lag` | Show local RTC connection diagnostics |
 | `?status` | Show recharge, thruster, speed and rotation upgrade percentages and shrapnel |
 | `?sound N`, `?chat N`, `?voice N`, `?music N` | Volume 0–10 (`?sound=N` also works). The browser remembers the four volumes for the next visit (`localStorage` key `zubspace.audioVolumes`) |
+| `?bounty`, `?bounty ship` | This month's bounty records, where the server keeps them ([Monthly points, bounty records and buying](#monthly-points-bounty-records-and-buying)) |
+| `?buy`, `?buy=item` | List or buy items, in zones that sell them |
+| `?help` | List the commands the server answers |
 
-The server only relays chat; it has no `?` or `*` commands.
+A line that starts with `?` is a command and never goes out as chat. The
+draft turns light purple as soon as its first character is `?`, and the sent
+command is echoed, in purple, only to the player who typed it. The game answers
+its own commands (`?ping`, `?lag`, `?status` and the volumes); every other `?`
+line goes to the server, which answers only the sender with arena messages
+(chat type 0, shown without a name; `src/bin/zubspace_server/server_commands.rs`).
+An unknown command gets a short list of the ones that exist. The server has no
+`*` commands.
 
 ### Connection diagnostics
 
@@ -353,22 +363,128 @@ Focused browser tests can pin the spawn region; see
 
 ## Idle players move to spectator
 
-A fresh life that is never flown is moved to spectator mode so idle players do
-not sit in the arena as free kills. This is not a general AFK timeout
+A player who sits idle after spawning and is then killed by another player
+(human or bot) is moved to spectator mode, so idle players do not keep
+respawning in the arena as free kills. An idle player who is still alive keeps
+their ship. This is not a general AFK timeout
 (`src/bin/zubspace_server/spawn_idle.rs`).
 
 - The clock starts with the life's first ordinary input. Movement keys, a
   change of heading or an accepted shot mark the life as active, and an active
   life is never moved, however long it later sits still. Drifting, status
   toggles, holding Shift alone and routine updates do not count.
-- After more than 120 seconds without activity the server makes the player a
-  spectator and sends a private notice (packet `0x8d`). The client shows
-  "Moved to spectator: no movement or firing after spawning." The player can
-  pick a ship again at once.
+- Once more than 120 seconds pass without activity, the next death by another
+  player's hand makes the player a spectator instead of respawning them; a
+  player killed earlier than that respawns as usual. Dying to one's own
+  weapon does not count. The server sends a private notice (packet `0x8d`),
+  the client shows "Moved to spectator: idle for over two minutes when
+  killed." and the player can pick a ship again at once.
 - Inactive time carries across respawns, so being killed repeatedly does not
   reset it. It restarts after an active life, a new zone or connection, or a
   ship chosen from the menu. Time spent loading does not count.
 - The server logs `spawn_idle_spectator`. Bots are exempt.
+
+## Monthly points, bounty records and buying
+
+Four opt-in features, all on for 17th Parallel and off in Chaos and Extreme.
+
+**Persistent points.** With `persistent_points` on (server config), players'
+points, wins and losses survive server restarts. They are keyed by the
+browser's player identity, the same one that restores a returning player's
+score today, and are cleared at the start of each UTC month: a running server
+zeroes every score at midnight UTC on the 1st and announces the new month, and
+a server started in a new month starts empty.
+
+**Bounty records.** With `bounty_records` on, the server keeps each ship's ten
+highest bounties of the month, one entry per player, and announces each new
+first place. `?bounty` lists every ship's record holder, marking your own
+place; `?bounty terrier` (a name, a name prefix or a ship number) lists that
+ship's ten. Only bounties above the ship's starting bounty count, and bots are
+left out. The records clear with the points at the start
+of each month.
+
+Both stores live in one JSON file, `stats_file`, stamped with its month and
+rewritten two seconds after a change (`src/bin/zubspace_server/monthly.rs`):
+
+| Setting | Environment | Default | 17th Parallel |
+| --- | --- | --- | --- |
+| `stats_file` | `ZUBSPACE_SERVER_STATS_FILE` | empty (none) | a file in `/var/lib/zubspace` |
+| `persistent_points` | `ZUBSPACE_SERVER_PERSISTENT_POINTS` | `false` | `true` |
+| `bounty_records` | `ZUBSPACE_SERVER_BOUNTY_RECORDS` | `false` | `true` |
+
+Either store without `stats_file` is a startup error.
+
+**Buying.** A zone whose `arena.conf` has a server-only `[Buy]` section sells
+items for points with `?buy=item` (`?buy item` also works); `?buy` alone lists
+what the current ship can buy, with prices and the bounty each needs. It leaves
+out items the ship cannot hold and items it already holds as many of as it
+can, except held items the zone's damage can take away (those `[DamageLoss]`
+lists, or any item when the zone uses the reference `DamageFactor` roll),
+which stay on the list marked "you have it". Commands and their replies are
+private: the line is never relayed and only the sender sees the answer.
+
+```ini
+[Buy]
+Cooldown=60          ; seconds between two purchases of one item (default 60)
+RocketPrice=500      ; points; an item is on sale when its Price is set
+RocketBounty=20      ; bounty needed to buy it (default 0)
+RocketExtraShips=12345678 ; ships that may buy it although their settings give them none
+RocketLimit=1        ; how many such a ship may carry (default 1)
+```
+
+The items are `Bounce`, `MultiFire`, `Burst`, `Repel`, `Decoy`, `Thor`,
+`Brick`, `Rocket`, `Portal`, `Stealth`, `Cloak`, `XRadar` and `AntiWarp`. A ship
+can buy an item its own settings give it, up to its own maximum, plus any ship
+listed in `ExtraShips` by number. A purchase needs a live ship, the bounty, the
+points, room for the item and the item's cooldown to have passed; each player
+can buy each item once per cooldown. It spends flag points (turf, soccer)
+before kill points and updates the score at once. A green never lowers a count
+above the ship's own maximum, so a bought rocket survives a rocket green.
+
+17th Parallel's prices assume about 40–60 points a kill, a turf payout a
+minute and about 5,000 points a soccer goal:
+
+| Item | Points | Bounty | Ships |
+| --- | --- | --- | --- |
+| Bounce | 8,000 | 80 | every ship |
+| MultiFire | 2,000 | 50 | every ship |
+| Burst | 1,500 | 50 | Warbird, Spider |
+| Repel | 1,000 | 40 | Warbird, Terrier |
+| Decoy | 300 | 10 | every ship |
+| Thor | 2,500 | 60 | Warbird, Leviathan |
+| Brick | 800 | 30 | Shark, Warbird, Javelin |
+| Rocket | 500 | 20 | every ship |
+| Portal | 1,000 | 40 | Spider |
+| Stealth | 1,500 | 40 | Spider, Terrier, Weasel, Shark |
+| Cloak | 2,500 | 60 | Spider, Weasel, Shark |
+| XRadar | 2,000 | 40 | Warbird, Terrier, Lancaster, Javelin, Leviathan |
+| AntiWarp | 2,000 | 50 | Terrier |
+
+Ships spawn with every item their settings give them, so most purchases
+restock a used item or replace one lost to damage. Bouncing bullets, which
+ships spawn without, and the extra ships' rockets, decoys, bricks and X-radar
+are new.
+
+**Item loss on damage.** A zone's server-only `[DamageLoss]` section replaces
+the reference game's `DamageFactor` roll (`src/bin/zubspace_server/damage_loss.rs`):
+
+```ini
+[DamageLoss]
+EnergyPercent=50  ; below this share of maximum energy a hit may cost an item
+MaxChance=100     ; chance per hit at zero energy, per mille
+Bounce=1          ; items that can be lost: Bounce, MultiFire, Proximity, Shrapnel
+MultiFire=1
+Proximity=1
+Shrapnel=1
+```
+
+A non-lethal hit that leaves the ship below `EnergyPercent` of its maximum may
+cost one listed item the player owns, chosen evenly among those they hold. The
+chance is zero at the threshold and grows with the square of the shortfall:
+with 17th Parallel's values it is 2.5% at a quarter of full energy and 10% at
+zero. Only owned items are candidates, so a loss always takes something real
+and never drains energy. Shrapnel loses one step of its shrapnel rate. The
+player sees the usual "lost" notice; greens and `?buy` restore the items.
 
 ## Bots
 

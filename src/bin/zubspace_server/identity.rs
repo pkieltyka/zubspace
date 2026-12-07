@@ -215,7 +215,9 @@ pub(crate) fn persist_stats_for_client(state: &mut ServerState, player_id: u16) 
             .map(|identity| (identity, client_stats(client)))
     });
     if let Some((identity, stats)) = update {
-        state.identity_stats.insert(identity, stats);
+        if state.identity_stats.insert(identity, stats) != Some(stats) {
+            crate::monthly::points_changed(state);
+        }
     }
 }
 

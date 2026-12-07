@@ -5000,6 +5000,7 @@ mod tests {
             snapshot_holds: Default::default(),
             maxed_spawn_loadout: false, // This fixture tests the authored base movement model.
             spawn_idle: Default::default(),
+            bounty_noted: None,
             session_summary: Default::default(),
             quality_warnings: Default::default(),
             session_id: PlayerSessionId::new(1),

@@ -4821,12 +4821,13 @@ fn spawn_idle_tracks_accepted_neutral_frames_and_cancels_on_an_accepted_shot() {
         let guard = state.lock().unwrap();
         let client = &guard.clients[&id];
         let mut probe = client.spawn_idle.clone();
+        probe.killed_by_player();
         assert!(
             probe.due(
                 client.arena_stream_id,
                 client.life_seq,
                 now + Duration::from_secs(121),
-                true
+                false
             ),
             "ordinary neutral positions must not keep an inactive spawn alive forever"
         );

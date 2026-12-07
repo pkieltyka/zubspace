@@ -39,6 +39,9 @@ and server select. The HTTP routes are listed in the
 - Contents: `/usr/local/bin/zubspace_server`, `/app/config`, the zone bundles
   in `/app/assets/zones`, and `LICENSE`, `ASSETS.md` plus the
   provenance documents under `/app/docs/`.
+- `/var/lib/zubspace`, owned by `zubspace`, holds an operator's `stats_file`
+  (persistent monthly points and bounty records). Mount a volume there to keep
+  it across container rebuilds.
 - Entrypoint `zubspace_server`, default arguments
   `--config /app/config/container.toml`. That file is
   `config/zubspace_server.toml` with `bind = "0.0.0.0:9001"` and
@@ -227,6 +230,7 @@ Settings that matter for a deployment:
 | `rtc_udp_path_mtu` | `ZUBSPACE_SERVER_RTC_UDP_PATH_MTU` | `--rtc-udp-path-mtu` | `0` | Measured IPv4 path MTU, 1280–65535; 0 keeps the stack default |
 | `rtc_ice_urls`, `rtc_ice_username`, `rtc_ice_credential`, `rtc_ice_policy` | `ZUBSPACE_SERVER_RTC_ICE_*` | `--rtc-ice-*` | empty, `all` | Server-side STUN/TURN |
 | `signaling_*` | `ZUBSPACE_SERVER_SIGNALING_*` | `--signaling-*` | see below | Signaling security |
+| `stats_file`, `persistent_points`, `bounty_records` | `ZUBSPACE_SERVER_STATS_FILE`, `ZUBSPACE_SERVER_PERSISTENT_POINTS`, `ZUBSPACE_SERVER_BOUNTY_RECORDS` | `--stats-file`, `--persistent-points`, `--bounty-records` | none, `false`, `false` | Monthly points and `?bounty` records kept in a JSON file; see [gameplay](gameplay.md#monthly-points-bounty-records-and-buying) |
 | `log_*`, `metrics_listen`, `client_debug_trace` | `ZUBSPACE_SERVER_LOG_*`, `ZUBSPACE_SERVER_METRICS_LISTEN`, `ZUBSPACE_SERVER_CLIENT_DEBUG_TRACE` | `--log-*`, `--metrics-listen`, `--client-debug-trace` | text logs, no metrics | See [observability](observability.md) |
 
 The network-efficiency settings `send_budget_kib_per_second`,

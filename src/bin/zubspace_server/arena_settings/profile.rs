@@ -414,6 +414,134 @@ pub(super) fn server_maxed_loadout_bouncing(text: &str) -> Result<bool, String> 
     }
 }
 
+/// Server-only `[Buy]` section: what `?buy` sells. Absent means no `?buy`.
+/// `Cooldown` (seconds, default 60) applies to each item. Each item is on sale
+/// when its `<Item>Price` (points) is authored; `<Item>Bounty` is the bounty
+/// needed (default 0), `<Item>Cooldown` overrides the cooldown,
+/// `<Item>ExtraShips` lists ship digits that may buy it although their own
+/// settings give them none (`12` = Warbird and Javelin), and `<Item>Limit` is
+/// how many of a counted item such a ship may carry (default 1).
+pub(super) fn server_buy_rules(
+    text: &str,
+) -> Result<Option<crate::server_commands::BuyRules>, String> {
+    use crate::server_commands::{BuyItem, BuyTerms, ship_digits_mask};
+    let settings = IniSettings::parse(text)?;
+    if !settings.authors_any_besides("Buy", &[]) {
+        return Ok(None);
+    }
+    let in_range = |key: String, value: i64, max: i64| {
+        if (0..=max).contains(&value) {
+            Ok(value)
+        } else {
+            Err(format!(
+                "arena setting Buy:{key} must be 0..={max}, got {value}"
+            ))
+        }
+    };
+    let cooldown = in_range(
+        "Cooldown".into(),
+        settings.optional("Buy", "Cooldown").unwrap_or(60),
+        86_400,
+    )?;
+    let mut items = Vec::new();
+    for item in BuyItem::ALL {
+        let name = item.key();
+        let key = |suffix: &str| format!("{name}{suffix}");
+        let Some(price) = settings.optional("Buy", &key("Price")) else {
+            for suffix in ["Bounty", "Cooldown", "ExtraShips", "Limit"] {
+                if settings.optional("Buy", &key(suffix)).is_some() {
+                    return Err(format!(
+                        "arena setting Buy:{} needs Buy:{}",
+                        key(suffix),
+                        key("Price")
+                    ));
+                }
+            }
+            continue;
+        };
+        let price = in_range(key("Price"), price, i64::from(u32::MAX))?;
+        let bounty = in_range(
+            key("Bounty"),
+            settings.optional("Buy", &key("Bounty")).unwrap_or(0),
+            i64::from(u16::MAX),
+        )?;
+        let item_cooldown = in_range(
+            key("Cooldown"),
+            settings
+                .optional("Buy", &key("Cooldown"))
+                .unwrap_or(cooldown),
+            86_400,
+        )?;
+        let extra_ships = match settings.optional("Buy", &key("ExtraShips")) {
+            Some(value) => ship_digits_mask(value)
+                .map_err(|err| format!("arena setting Buy:{}: {err}", key("ExtraShips")))?,
+            None => 0,
+        };
+        let limit = in_range(
+            key("Limit"),
+            settings.optional("Buy", &key("Limit")).unwrap_or(1),
+            255,
+        )?;
+        items.push(BuyTerms {
+            item,
+            price: price as u32,
+            min_bounty: bounty as u16,
+            extra_ships,
+            limit: (limit as u8).max(1),
+            cooldown: std::time::Duration::from_secs(item_cooldown as u64),
+        });
+    }
+    Ok(Some(crate::server_commands::BuyRules { items }))
+}
+
+/// Server-only `[DamageLoss]` section: item loss on damage, replacing the
+/// reference game's `DamageFactor` roll. Absent keeps that roll.
+/// `EnergyPercent` (1..=100, default 50) is the energy below which a hit may
+/// cost an item, `MaxChance` (per mille, default 100) the chance at zero
+/// energy, and `Bounce`, `MultiFire`, `Proximity` and `Shrapnel` (0 or 1)
+/// which items can be lost.
+pub(super) fn server_damage_loss_rules(
+    text: &str,
+) -> Result<Option<crate::damage_loss::DamageLossRules>, String> {
+    use crate::damage_loss::{DamageLossRules, LossItem};
+    let settings = IniSettings::parse(text)?;
+    if !settings.authors_any_besides("DamageLoss", &[]) {
+        return Ok(None);
+    }
+    let energy_percent = settings
+        .optional("DamageLoss", "EnergyPercent")
+        .unwrap_or(50);
+    if !(1..=100).contains(&energy_percent) {
+        return Err(format!(
+            "arena setting DamageLoss:EnergyPercent must be 1..=100, got {energy_percent}"
+        ));
+    }
+    let max_chance = settings.optional("DamageLoss", "MaxChance").unwrap_or(100);
+    if !(0..=1000).contains(&max_chance) {
+        return Err(format!(
+            "arena setting DamageLoss:MaxChance must be 0..=1000, got {max_chance}"
+        ));
+    }
+    let mut items = Vec::new();
+    for item in LossItem::ALL {
+        match settings.optional("DamageLoss", item.key()) {
+            None | Some(0) => {}
+            Some(1) => items.push(item),
+            Some(other) => {
+                return Err(format!(
+                    "arena setting DamageLoss:{} must be 0 or 1, got {other}",
+                    item.key()
+                ));
+            }
+        }
+    }
+    Ok(Some(DamageLossRules {
+        energy_percent: energy_percent as u8,
+        max_chance_per_mille: max_chance as u16,
+        items,
+    }))
+}
+
 /// Server-only `[Objective]` section: the authoritative objectives a zone runs.
 /// Continuum's 1428-byte arena-settings packet carries no objective spawn
 /// geometry, so these keys live in the same authored per-zone INI but never
@@ -996,6 +1124,36 @@ mod tests {
         );
         assert!(server_maxed_loadout_bouncing("[MaxedLoadout]\nBouncingBullets=1\n").unwrap());
         assert!(server_maxed_loadout_bouncing("[MaxedLoadout]\nBouncingBullets=2\n").is_err());
+    }
+
+    #[test]
+    fn buying_and_damage_loss_are_opt_in_and_on_for_17th_parallel() {
+        use crate::damage_loss::LossItem;
+        use crate::server_commands::BuyItem;
+        let chaos = include_str!("../../../../assets/zones/chaos-zone/arena.conf");
+        let parallel = include_str!("../../../../assets/zones/17th-parallel/arena.conf");
+        assert_eq!(server_buy_rules(chaos).unwrap(), None);
+        assert_eq!(server_damage_loss_rules(chaos).unwrap(), None);
+        let buy = server_buy_rules(parallel)
+            .unwrap()
+            .expect("17th sells items");
+        assert_eq!(buy.items.len(), BuyItem::ALL.len());
+        let bounce = buy.terms(BuyItem::Bounce).unwrap();
+        assert_eq!((bounce.price, bounce.min_bounty), (8000, 80));
+        assert_eq!(bounce.cooldown, std::time::Duration::from_secs(60));
+        assert_eq!(buy.terms(BuyItem::Rocket).unwrap().extra_ships, 0xff);
+        assert_eq!(buy.terms(BuyItem::Brick).unwrap().extra_ships, 0b11);
+        assert_eq!(buy.terms(BuyItem::XRadar).unwrap().extra_ships, 0b1010);
+        assert_eq!(buy.terms(BuyItem::Thor).unwrap().extra_ships, 0);
+        let loss = server_damage_loss_rules(parallel)
+            .unwrap()
+            .expect("17th loses items");
+        assert_eq!((loss.energy_percent, loss.max_chance_per_mille), (50, 100));
+        assert_eq!(loss.items, LossItem::ALL.to_vec());
+        assert!(server_buy_rules("[Buy]\nRocketBounty=5\n").is_err());
+        assert!(server_buy_rules("[Buy]\nRocketPrice=5\nRocketExtraShips=9\n").is_err());
+        assert!(server_damage_loss_rules("[DamageLoss]\nEnergyPercent=0\n").is_err());
+        assert!(server_damage_loss_rules("[DamageLoss]\nBounce=2\n").is_err());
     }
 
     #[test]

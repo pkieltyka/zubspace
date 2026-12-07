@@ -793,7 +793,29 @@ fn stage_prepared_damage_transaction(
             && raw_lethal;
         let lethal = raw_lethal && !self_bomb_survival;
         let damage_factor = arena_ship_damage_factor(victim.player.ship);
-        let damage_prize_loss = if !lethal
+        let damage_loss_rules = crate::arena_settings::arena_damage_loss_rules();
+        let damage_prize_loss = if let Some(rules) = damage_loss_rules {
+            // A zone's [DamageLoss] replaces the reference roll: the chance
+            // follows the energy the hit leaves, and only owned items count.
+            if !lethal && !self_bomb_survival && prepared.damage > 0 {
+                if damage_rng_seed == 0 {
+                    damage_rng_seed = initial_damage_prize_rng_seed();
+                }
+                rules
+                    .roll(
+                        &mut damage_rng_seed,
+                        u32::from(energy_before.saturating_sub(prepared.damage)),
+                        u32::from(projected.server_max_energy),
+                        &projected.server_weapons,
+                    )
+                    .map(|prize_id| PreparedDamagePrizeLoss {
+                        prize_id,
+                        replacement_prize_id: None,
+                    })
+            } else {
+                None
+            }
+        } else if !lethal
             && !self_bomb_survival
             && prepared.damage > 0
             && projected.server_bounty > 0
@@ -2322,6 +2344,9 @@ fn build_kill_pipeline(
     {
         let victim = state.clients.get_mut(&victim_id)?;
         victim.alive = false;
+        if killer_id != victim_id {
+            victim.spawn_idle.killed_by_player();
+        }
         victim.respawn_at_tick = Some(crate::continuum::continuum_tick_add(
             hit.tick,
             arena_respawn_delay_ticks(),

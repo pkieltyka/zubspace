@@ -67,12 +67,17 @@ impl Game {
             );
             y += line_height;
         }
+        let input_color = if crate::chat::is_chat_command(&self.chat.input) {
+            TextColor::Purple
+        } else {
+            TextColor::Blue
+        };
         for text in input {
             self.assets.tall_font.draw_scaled(
                 &text,
                 edge_padding,
                 y,
-                TextColor::Blue,
+                input_color,
                 TextAlign::Left,
                 text_scale,
             );

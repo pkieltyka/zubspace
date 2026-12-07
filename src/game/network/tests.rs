@@ -9136,6 +9136,15 @@ fn spawn_idle_spectator_notice_is_scoped_idempotent_and_has_no_quality_hold() {
     apply(&mut game, fact);
     assert_eq!(game.spectating_player_id, Some(55));
     assert_eq!(game.notifications.len(), 1);
+    // Half state: the sequencer already spectates at this life but the game
+    // still flies its ship. A duplicate notice must finish the move.
+    game.spectator_mode = false;
+    game.ship.vel = vec2(10.0, 5.0);
+    apply(&mut game, fact);
+    assert!(game.spectator_mode);
+    assert_eq!(game.ship.vel, Vec2::ZERO);
+    assert_eq!(game.notifications.len(), 2);
+    game.spectating_player_id = Some(55);
     game.client_authority.install_test_scope(
         1,
         AuthorityScopeIdentity {

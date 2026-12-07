@@ -150,6 +150,15 @@ pub(crate) struct ServerConfig {
     /// A bomb blast also damages the bomber's teammates. A teammate killed
     /// this way is a team kill: no kill points, bounty or wins and losses.
     pub(crate) friendly_bomb_blasts: bool,
+    /// File for the persistent monthly stores below; empty keeps none. The
+    /// server reads it at startup and rewrites it shortly after a change.
+    pub(crate) stats_file: Option<String>,
+    /// Players' points, wins and losses survive restarts and are cleared at
+    /// the start of each UTC month. Needs `stats_file`.
+    pub(crate) persistent_points: bool,
+    /// Each ship's highest bounties this month, shown with `?bounty`. Needs
+    /// `stats_file`.
+    pub(crate) bounty_records: bool,
     /// Validated zero-based ship indices; external settings use ship numbers 1–8.
     pub(crate) bot_ship_types: Vec<u8>,
     pub(crate) tick_rate_hz: u16,
@@ -240,6 +249,9 @@ impl Default for ServerConfig {
             bots_earn_no_points: false,
             bot_kills_earn_no_points: false,
             friendly_bomb_blasts: false,
+            stats_file: None,
+            persistent_points: false,
+            bounty_records: false,
             bot_ship_types: vec![0],
             tick_rate_hz: DEFAULT_TICK_RATE_HZ,
             log_level: ServerLogLevel::default(),
@@ -329,6 +341,18 @@ impl ServerConfig {
                 "--bot-kills-earn-no-points" => {
                     config.bot_kills_earn_no_points =
                         parse_env_bool(&next_arg_value(&mut args, "--bot-kills-earn-no-points")?)?;
+                }
+                "--stats-file" => {
+                    config.stats_file =
+                        normalize_optional_log_file(next_arg_value(&mut args, "--stats-file")?);
+                }
+                "--persistent-points" => {
+                    config.persistent_points =
+                        parse_env_bool(&next_arg_value(&mut args, "--persistent-points")?)?;
+                }
+                "--bounty-records" => {
+                    config.bounty_records =
+                        parse_env_bool(&next_arg_value(&mut args, "--bounty-records")?)?;
                 }
                 "--friendly-bomb-blasts" => {
                     config.friendly_bomb_blasts =
@@ -572,6 +596,16 @@ impl ServerConfig {
                 "friendly_bomb_blasts" => {
                     self.friendly_bomb_blasts = parse_toml_bool(value, source, line_number)?;
                 }
+                "stats_file" => {
+                    self.stats_file =
+                        normalize_optional_log_file(parse_toml_string(value, source, line_number)?);
+                }
+                "persistent_points" => {
+                    self.persistent_points = parse_toml_bool(value, source, line_number)?;
+                }
+                "bounty_records" => {
+                    self.bounty_records = parse_toml_bool(value, source, line_number)?;
+                }
                 "bots_earn_no_points" => {
                     self.bots_earn_no_points = parse_toml_bool(value, source, line_number)?;
                 }
@@ -778,6 +812,15 @@ impl ServerConfig {
         if let Ok(value) = env::var("ZUBSPACE_SERVER_BOT_KILLS_EARN_NO_POINTS") {
             self.bot_kills_earn_no_points = parse_env_bool(&value)?;
         }
+        if let Ok(value) = env::var("ZUBSPACE_SERVER_STATS_FILE") {
+            self.stats_file = normalize_optional_log_file(value);
+        }
+        if let Ok(value) = env::var("ZUBSPACE_SERVER_PERSISTENT_POINTS") {
+            self.persistent_points = parse_env_bool(&value)?;
+        }
+        if let Ok(value) = env::var("ZUBSPACE_SERVER_BOUNTY_RECORDS") {
+            self.bounty_records = parse_env_bool(&value)?;
+        }
         if let Ok(value) = env::var("ZUBSPACE_SERVER_FRIENDLY_BOMB_BLASTS") {
             self.friendly_bomb_blasts = parse_env_bool(&value)?;
         }
@@ -920,6 +963,12 @@ impl ServerConfig {
     pub(crate) fn validate(&self) -> Result<(), String> {
         self.connection_quality.validate()?;
         crate::remote_zones::validate_remote_zones(&self.remote_zones)?;
+        if (self.persistent_points || self.bounty_records) && self.stats_file.is_none() {
+            return Err(
+                "persistent_points and bounty_records need stats_file, the file they are kept in"
+                    .to_string(),
+            );
+        }
         if self.listen_addr.trim().is_empty() {
             return Err("server bind address cannot be empty".to_string());
         }
@@ -1500,7 +1549,7 @@ fn parse_loss_probability(value: &str) -> Result<u32, String> {
 }
 
 fn server_usage() -> String {
-    "usage: zubspace_server [bind] [--config PATH] [--bind ADDR] [--zone ID] [--zone-root DIR] [--news-dir DIR] [--allow-zone-overrides] [--allow-zone-switching|--no-zone-switching] [--max-players N] [--bot-count N] [--bot-ship-types CSV_1_TO_8] [--maxed-spawn-loadout true|false] [--bots-off-record true|false] [--bots-earn-no-points true|false] [--bot-kills-earn-no-points true|false] [--friendly-bomb-blasts true|false] [--tick-rate HZ] [--log-level error|warn|info|debug|trace|off] [--log-filter TARGET=LEVEL,...] [--log-file PATH] [--log-format text|json] [--metrics-listen IP:PORT] [--sim-observe] [--observer-network-profile auto|clean-lan|supported-mild-wan|supported-slow-wan|recovery-stress] [--qa-trace-upload] [--client-debug-trace] [--movement-snapback|--no-movement-snapback] [--tx-loss-pct PCT] [--tx-loss-seed N] [--rtc-udp-bind-ip IPV4] [--rtc-udp-path-mtu BYTES] [--rtc-udp-port-range MIN-MAX|ephemeral] [--rtc-external-ips CSV (unsupported)] [--rtc-ice-urls CSV] [--rtc-ice-username USER] [--rtc-ice-credential SECRET] [--rtc-ice-policy all|relay] [--signaling-allowed-origins CSV] [--signaling-auth-token SECRET] [--signaling-require-https] [--signaling-trust-proxy-headers] [--signaling-offer-rate N] [--signaling-max-offer-bytes N]".to_string()
+    "usage: zubspace_server [bind] [--config PATH] [--bind ADDR] [--zone ID] [--zone-root DIR] [--news-dir DIR] [--allow-zone-overrides] [--allow-zone-switching|--no-zone-switching] [--max-players N] [--bot-count N] [--bot-ship-types CSV_1_TO_8] [--maxed-spawn-loadout true|false] [--bots-off-record true|false] [--bots-earn-no-points true|false] [--bot-kills-earn-no-points true|false] [--friendly-bomb-blasts true|false] [--stats-file PATH] [--persistent-points true|false] [--bounty-records true|false] [--tick-rate HZ] [--log-level error|warn|info|debug|trace|off] [--log-filter TARGET=LEVEL,...] [--log-file PATH] [--log-format text|json] [--metrics-listen IP:PORT] [--sim-observe] [--observer-network-profile auto|clean-lan|supported-mild-wan|supported-slow-wan|recovery-stress] [--qa-trace-upload] [--client-debug-trace] [--movement-snapback|--no-movement-snapback] [--tx-loss-pct PCT] [--tx-loss-seed N] [--rtc-udp-bind-ip IPV4] [--rtc-udp-path-mtu BYTES] [--rtc-udp-port-range MIN-MAX|ephemeral] [--rtc-external-ips CSV (unsupported)] [--rtc-ice-urls CSV] [--rtc-ice-username USER] [--rtc-ice-credential SECRET] [--rtc-ice-policy all|relay] [--signaling-allowed-origins CSV] [--signaling-auth-token SECRET] [--signaling-require-https] [--signaling-trust-proxy-headers] [--signaling-offer-rate N] [--signaling-max-offer-bytes N]".to_string()
 }
 
 fn normalize_optional_log_file(value: String) -> Option<String> {

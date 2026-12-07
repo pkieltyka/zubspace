@@ -3396,6 +3396,8 @@ mod tests {
             .into(),
             brick_span: 10,
             maxed_loadout_bouncing: true,
+            buy_rules: None,
+            damage_loss: None,
             team_rules: Default::default(),
             resource_usage: Default::default(),
         }

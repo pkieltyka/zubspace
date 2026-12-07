@@ -565,37 +565,4 @@ impl PrizeKind {
             _ => Self::Multiprize,
         }
     }
-
-    pub(crate) fn frame_index(self) -> usize {
-        match self {
-            Self::Energy => 0,
-            Self::FullCharge => 1,
-            Self::Rocket => 7,
-            Self::Repel => 8,
-            Self::Burst => 6,
-            Self::Brick => 5,
-            Self::Decoy => 4,
-            Self::Thor => 3,
-            Self::Portal => 9,
-            Self::Super => 1,
-            Self::Shield => 2,
-            Self::EngineShutdown => 0,
-            Self::BouncingBullets => 2,
-            Self::Stealth => 4,
-            Self::Cloak => 5,
-            Self::XRadar => 6,
-            Self::Warp => 9,
-            Self::Rotation => 2,
-            Self::Thruster => 3,
-            Self::TopSpeed => 4,
-            Self::Recharge => 1,
-            Self::Shrapnel => 6,
-            Self::Guns => 2,
-            Self::Bombs => 3,
-            Self::Multifire => 7,
-            Self::Proximity => 8,
-            Self::Antiwarp => 9,
-            Self::Multiprize => 1,
-        }
-    }
 }

@@ -427,6 +427,7 @@ pub(in crate::game) fn bot_icon_color(color: TextColor) -> Color {
         TextColor::DarkRed => Color::from_rgba(200, 50, 40, 255),
         TextColor::Blue => Color::from_rgba(150, 190, 255, 255),
         TextColor::White => Color::from_rgba(200, 200, 200, 255),
+        TextColor::Purple => Color::from_rgba(181, 132, 239, 255),
     };
     Color::new(base.r, base.g, base.b, 0.85)
 }

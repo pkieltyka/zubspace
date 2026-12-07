@@ -1538,11 +1538,11 @@ pub(crate) fn run_server_tick_at_tick(
             }
         }
     }
-    crate::spawn_idle::enforce(
-        &mut state.lock().expect("server state lock"),
-        server_tick,
-        now,
-    );
+    {
+        let mut guard = state.lock().expect("server state lock");
+        crate::spawn_idle::enforce(&mut guard, server_tick, now);
+        crate::monthly::maintain(&mut guard, std::time::SystemTime::now(), now);
+    }
     let bots_started_us = tick_started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
     let bot_tick = step_server_bots(state, server_tick);
     let bots_finished_us = tick_started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
