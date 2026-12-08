@@ -28,7 +28,8 @@ test('normal rejection messages distinguish name, population and connection fail
   assert.match(admission.message(7), /one zone at a time.*Pick the open zone/);
   assert.match(admission.message(8), /hosted on another Zubspace server/);
   assert.match(admission.message(9), /plays only its own zone/);
-  for (const code of [0, -1, 10, '1', '4', '5', '7', 'toString', '__proto__']) assert.equal(admission.message(code), null);
+  assert.match(admission.message(10), /belongs to another player this month/);
+  for (const code of [0, -1, 11, '1', '4', '5', '7', 'toString', '__proto__']) assert.equal(admission.message(code), null);
 });
 
 test('player name normalization matches the shared server vectors without filtering or truncating', () => {

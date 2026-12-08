@@ -302,3 +302,83 @@ fn a_new_month_clears_points_and_records_and_saves_them() {
     assert!(state.identity_stats.is_empty());
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn a_name_belongs_to_its_first_player_for_the_month() {
+    use crate::identity::{LoginAdmissionError, admit_player_login};
+    let directory = std::env::temp_dir().join(format!(
+        "zubspace-names-{}-{}",
+        std::process::id(),
+        Instant::now().elapsed().as_nanos()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("stats.json");
+    let mut state = ServerState::default();
+    state.config.stats_file = Some(path.to_string_lossy().into_owned());
+    state.config.persistent_points = true;
+    let november = std::time::UNIX_EPOCH + Duration::from_secs(1_796_083_100);
+    crate::monthly::load(&mut state, november).unwrap();
+    let state = Arc::new(Mutex::new(state));
+    let connect = |state: &Arc<Mutex<ServerState>>| {
+        let (tx, _rx) = mpsc::channel();
+        register_connection(state, tx)
+    };
+    let (ann, other) = ("100000000001", "100000000002");
+
+    let first = connect(&state);
+    assert_eq!(
+        admit_player_login(&state, first, ann.into(), "Ann".into()),
+        Ok(())
+    );
+    state.lock().unwrap().clients.remove(&first);
+
+    // Offline, the name still belongs to its first player, in any case.
+    let thief = connect(&state);
+    assert_eq!(
+        admit_player_login(&state, thief, other.into(), "aNN".into()),
+        Err(LoginAdmissionError::NameClaimed)
+    );
+    assert_eq!(
+        LoginAdmissionError::NameClaimed.code(),
+        "ZUBSPACE_NAME_CLAIMED"
+    );
+    let back = connect(&state);
+    assert_eq!(
+        admit_player_login(&state, back, ann.into(), "ANN".into()),
+        Ok(())
+    );
+    state.lock().unwrap().clients.remove(&back);
+
+    // Taking a new name frees the old one.
+    let renamed = connect(&state);
+    assert_eq!(
+        admit_player_login(&state, renamed, ann.into(), "Bea".into()),
+        Ok(())
+    );
+    assert_eq!(
+        admit_player_login(&state, thief, other.into(), "Ann".into()),
+        Ok(())
+    );
+
+    // Claims are saved and loaded with the month's stats.
+    let mut guard = state.lock().unwrap();
+    crate::monthly::save(&mut guard);
+    let saved = crate::monthly::parse_stats(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved.name_claims["ann"], other);
+    assert_eq!(saved.name_claims["bea"], ann);
+    assert_eq!(saved.name_claims.len(), 2);
+
+    // A new month keeps only the names of players online.
+    guard.clients.get_mut(&renamed).unwrap().joined = true;
+    guard.clients.get_mut(&thief).unwrap().joined = false;
+    let december = std::time::UNIX_EPOCH + Duration::from_secs(1_796_083_200);
+    crate::monthly::maintain(&mut guard, december, Instant::now());
+    assert_eq!(guard.monthly.name_claims.len(), 1);
+    assert_eq!(guard.monthly.name_claims["bea"], ann);
+
+    // Without monthly stats, names are never held.
+    guard.config.stats_file = None;
+    assert!(!crate::monthly::name_claimed_by_other(&guard, "Bea", other));
+    drop(guard);
+    let _ = std::fs::remove_dir_all(&directory);
+}

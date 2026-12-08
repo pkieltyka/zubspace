@@ -924,6 +924,9 @@ impl Game {
                         } else {
                             2
                         })?;
+                    } else if packet.reason == "ZUBSPACE_NAME_CLAIMED" {
+                        // Another player owns this name for the month.
+                        request_browser_join_retry(10)?;
                     } else if packet.reason == "ZUBSPACE_ARENA_BUSY" {
                         // Another zone has players; return to the menu with an
                         // explanation instead of a generic connection failure.

@@ -158,7 +158,7 @@ Key repeat does not count as a new press.
 | S | Spectate |
 | Q | Leave the zone |
 | K | Controls guide (also F1) |
-| F | Fullscreen |
+| F | Fullscreen (in Chrome and Edge this also keeps the arrow keys from the system, so Ctrl+arrow on a Mac steers and fires instead of switching desktops; Safari and Firefox can't, so Mac players there can turn off those shortcuts under System Settings → Keyboard → Keyboard Shortcuts → Mission Control) |
 | T | Status display: icons, or a text column on the left |
 | N | Ship names: centred above the ship, or at its lower right (a low-energy reading then takes the name's line and the name drops one line) |
 | I | Zone news (any key closes it) |
@@ -403,7 +403,16 @@ ship's ten. Only bounties above the ship's starting bounty count, and bots are
 left out. The records clear with the points at the start
 of each month.
 
-Both stores live in one JSON file, `stats_file`, stamped with its month and
+**Names for the month.** With either feature on, a name belongs for the month
+to the first player identity to join with it, whether or not that player is
+online. Anyone else who tries the name (in any letter case) is turned away
+with "That name belongs to another player this month." A player holds one name
+at a time: joining under a new name frees the old one. Names are claimed again
+each month, except that players online at the change keep theirs. There are no
+passwords, so a player who clears their browser data or changes browser or
+device can't use their name until the month ends.
+
+The stores and the name claims live in one JSON file, `stats_file`, stamped with its month and
 rewritten two seconds after a change (`src/bin/zubspace_server/monthly.rs`):
 
 | Setting | Environment | Default | 17th Parallel |

@@ -98,6 +98,8 @@ pub(crate) struct MonthlyStore {
     pub(crate) period: Period,
     /// Highest first; one entry per identity per ship.
     pub(crate) bounty_records: [Vec<BountyRecord>; 8],
+    /// Lowercased name to the identity that claimed it this month.
+    pub(crate) name_claims: HashMap<String, String>,
     dirty_since: Option<Instant>,
 }
 
@@ -204,6 +206,14 @@ impl MonthlyStore {
                 .collect();
             document["bounty"] = serde_json::Value::Array(ships);
         }
+        let mut names = self.name_claims.iter().collect::<Vec<_>>();
+        names.sort();
+        document["names"] = serde_json::Value::Object(
+            names
+                .into_iter()
+                .map(|(name, identity)| (name.clone(), serde_json::Value::from(identity.as_str())))
+                .collect(),
+        );
         document
     }
 }
@@ -214,6 +224,7 @@ pub(crate) struct LoadedStats {
     pub(crate) period: Option<Period>,
     pub(crate) points: HashMap<String, PlayerStats>,
     pub(crate) bounty_records: [Vec<BountyRecord>; 8],
+    pub(crate) name_claims: HashMap<String, String>,
 }
 
 pub(crate) fn parse_stats(text: &str) -> Result<LoadedStats, String> {
@@ -273,6 +284,15 @@ pub(crate) fn parse_stats(text: &str) -> Result<LoadedStats, String> {
             loaded.bounty_records[ship] = list;
         }
     }
+    if let Some(names) = document.get("names").and_then(serde_json::Value::as_object) {
+        for (name, identity) in names {
+            if let Some(identity) = identity.as_str() {
+                loaded
+                    .name_claims
+                    .insert(crate::identity::name_key(name), identity.to_string());
+            }
+        }
+    }
     Ok(loaded)
 }
 
@@ -312,6 +332,7 @@ pub(crate) fn load(state: &mut ServerState, now: SystemTime) -> Result<(), Strin
     if state.config.bounty_records {
         state.monthly.bounty_records = loaded.bounty_records;
     }
+    state.monthly.name_claims = loaded.name_claims;
     tracing::info!(
         event = "monthly_stats_loaded",
         stats_file = %path,
@@ -320,6 +341,35 @@ pub(crate) fn load(state: &mut ServerState, now: SystemTime) -> Result<(), Strin
         "loaded persistent monthly stats"
     );
     Ok(())
+}
+
+/// With monthly stats on, a name belongs for the month to the first player
+/// (browser identity) to join with it. True when someone else holds `name`.
+pub(crate) fn name_claimed_by_other(state: &ServerState, name: &str, identity: &str) -> bool {
+    enabled(state)
+        && state
+            .monthly
+            .name_claims
+            .get(&crate::identity::name_key(name))
+            .is_some_and(|owner| owner != identity)
+}
+
+/// Record that `identity` joined as `name`. A player holds one name at a
+/// time, so taking a new name frees the old one for others.
+pub(crate) fn claim_name(state: &mut ServerState, name: &str, identity: &str, now: Instant) {
+    if !enabled(state) {
+        return;
+    }
+    let key = crate::identity::name_key(name);
+    if state.monthly.name_claims.get(&key).map(String::as_str) == Some(identity) {
+        return;
+    }
+    state
+        .monthly
+        .name_claims
+        .retain(|_, owner| owner != identity);
+    state.monthly.name_claims.insert(key, identity.to_string());
+    state.monthly.mark_dirty(now);
 }
 
 /// Called after any change to `identity_stats`.
@@ -354,6 +404,18 @@ fn start_new_month(state: &mut ServerState, period: Period, now: Instant) {
     for client in state.clients.values_mut() {
         client.bounty_noted = None;
     }
+    // Names are claimed again each month; players online keep theirs.
+    state.monthly.name_claims = state
+        .clients
+        .values()
+        .filter(|client| client.joined)
+        .filter_map(|client| {
+            client
+                .player_identity
+                .clone()
+                .map(|identity| (crate::identity::name_key(&client.player.name), identity))
+        })
+        .collect();
     let notice = format!(
         "A new month has begun: {} {} scores{} start again.",
         period.month_name(),

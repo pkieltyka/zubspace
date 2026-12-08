@@ -5,9 +5,9 @@ import test from 'node:test';
 
 const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const source = html.slice(html.indexOf('        let fullscreenRequestPending ='), html.indexOf('        function eventTargetIsEditable('));
-function fullscreen(document) {
+function fullscreen(document, navigator) {
   const warnings = [];
-  const context = vm.createContext({ document, console: { warn: (...args) => warnings.push(args) } });
+  const context = vm.createContext({ document, ...(navigator ? { navigator } : {}), console: { warn: (...args) => warnings.push(args) } });
   vm.runInContext(source, context);
   return { toggle: () => vm.runInContext('toggleGameFullscreen()', context), warnings };
 }
@@ -53,4 +53,21 @@ test('an asynchronous refusal is handled and does not prevent a fresh retry', as
   assert.equal(controller.toggle(), 1);
   await new Promise(setImmediate);
   assert.equal(calls, 2);
+});
+
+test('entering fullscreen locks the arrow keys where the browser supports it', async () => {
+  const locks = [];
+  const root = { requestFullscreen() { return Promise.resolve(); } };
+  const document = { documentElement: root, fullscreenElement: null, exitFullscreen() { return Promise.resolve(); } };
+  const controller = fullscreen(document, { keyboard: { lock(keys) { locks.push([...keys]); return Promise.resolve(); } } });
+  controller.toggle(); await new Promise(setImmediate);
+  assert.deepEqual(locks, [['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']]);
+  document.fullscreenElement = root;
+  controller.toggle(); await new Promise(setImmediate);
+  assert.equal(locks.length, 1, 'leaving fullscreen does not lock again');
+
+  const refused = fullscreen({ documentElement: root, fullscreenElement: null },
+    { keyboard: { lock() { return Promise.reject(new Error('unsupported')); } } });
+  refused.toggle(); await new Promise(setImmediate); await new Promise(setImmediate);
+  assert.equal(refused.warnings.length, 1, 'a refused lock only warns');
 });

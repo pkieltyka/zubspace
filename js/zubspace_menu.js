@@ -77,9 +77,10 @@
     7: "That zone isn't open right now. The server runs one zone at a time and switches only when no one is playing. Pick the open zone or try again later.",
     8: "That zone is hosted on another Zubspace server. Pick it from the Zone list to go there.",
     9: "This server plays only its own zone. Pick a zone from the Zone list.",
+    10: "That name belongs to another player this month. Try another name.",
   };
   global.zubspaceMenuAdmission = {
-    message(code) { return [1, 2, 3, 4, 5, 6, 7, 8, 9].includes(code) ? admissionMessages[code] : null; },
+    message(code) { return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(code) ? admissionMessages[code] : null; },
     recoverStoredIdentity(rejection, stored, name, playerId) {
       // The roster is only an advisory. Let the server decide whether this
       // stored identity is waiting for its own stale session or another user.

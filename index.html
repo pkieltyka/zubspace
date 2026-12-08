@@ -418,6 +418,21 @@
         window.__zubspaceGameKeyStateForTest = gameKeyBridgeSnapshot;
 
         let fullscreenRequestPending = false;
+        // macOS takes Ctrl+arrow (fire while steering) for Mission Control
+        // and switching desktops, and a page can't cancel that. Chromium's
+        // keyboard lock lets a fullscreen page keep the arrows; it is only
+        // in effect while fullscreen. Escape stays with the browser.
+        const fullscreenLockedKeys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
+        function lockFullscreenKeys() {
+          const keyboard = typeof navigator === "undefined" ? null : navigator.keyboard;
+          if (typeof keyboard?.lock !== "function") return;
+          try {
+            Promise.resolve(keyboard.lock(fullscreenLockedKeys))
+              .catch((error) => console.warn("zubspace keyboard lock unavailable", error));
+          } catch (error) {
+            console.warn("zubspace keyboard lock unavailable", error);
+          }
+        }
         function toggleGameFullscreen() {
           if (fullscreenRequestPending) return 1;
           // Fullscreen the whole page so chat and DOM dialogs stay visible.
@@ -432,6 +447,7 @@
           try {
             fullscreenRequestPending = true;
             Promise.resolve(request.call(target))
+              .then(() => { if (!fullscreen) lockFullscreenKeys(); })
               .catch((error) => console.warn("zubspace fullscreen request denied", error))
               .finally(() => { fullscreenRequestPending = false; });
             return 1;

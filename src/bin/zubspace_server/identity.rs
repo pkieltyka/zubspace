@@ -38,6 +38,7 @@ pub(crate) enum LoginAdmissionError {
     InvalidName,
     IdentityInUse,
     NameInUse,
+    NameClaimed,
     Full,
     QualityCapacity,
 }
@@ -49,6 +50,7 @@ impl LoginAdmissionError {
             Self::InvalidName => "ZUBSPACE_NAME_INVALID",
             Self::IdentityInUse => "ZUBSPACE_ID_IN_USE",
             Self::NameInUse => "ZUBSPACE_NAME_IN_USE",
+            Self::NameClaimed => "ZUBSPACE_NAME_CLAIMED",
             Self::Full | Self::QualityCapacity => "ZUBSPACE_SERVER_FULL",
         }
     }
@@ -58,6 +60,7 @@ impl LoginAdmissionError {
             Self::InvalidName => "invalid_name",
             Self::IdentityInUse => "identity_in_use",
             Self::NameInUse => "name_in_use",
+            Self::NameClaimed => "name_claimed",
             Self::Full => "server_full",
             Self::QualityCapacity => "quality_hold_capacity",
         }
@@ -176,7 +179,11 @@ pub(crate) fn admit_player_login(
     if !state.quality_holds.can_admit(&identity, other_unheld) {
         return Err(LoginAdmissionError::QualityCapacity);
     }
+    if crate::monthly::name_claimed_by_other(&state, &name, &identity) {
+        return Err(LoginAdmissionError::NameClaimed);
+    }
     reserve_arena_slot_in_state(&mut state, player_id, &name)?;
+    crate::monthly::claim_name(&mut state, &name, &identity, std::time::Instant::now());
     let stats = state
         .identity_stats
         .get(&identity)
