@@ -311,7 +311,18 @@ pub(crate) fn load(state: &mut ServerState, now: SystemTime) -> Result<(), Strin
     let path = state.config.stats_file.clone().expect("enabled");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Expected on a first start. Anything else means the file was
+            // lost (a temporary folder, a container without a volume), and
+            // everyone's points start over, so say so.
+            tracing::warn!(
+                event = "monthly_stats_missing",
+                stats_file = %path,
+                period = %state.monthly.period.label(),
+                "no stats file yet; this month's points, records and names start empty"
+            );
+            return Ok(());
+        }
         Err(error) => return Err(format!("cannot read stats file {path}: {error}")),
     };
     let loaded = parse_stats(&text).map_err(|error| format!("{path}: {error}"))?;
@@ -517,7 +528,15 @@ fn note_live_bounties(state: &mut ServerState, now: Instant) {
     }
 }
 
-/// Write the stores now, replacing the file atomically.
+/// Write any change not yet saved, as the server stops.
+pub(crate) fn save_pending(state: &mut ServerState) {
+    if enabled(state) && state.monthly.dirty_since.is_some() {
+        save(state);
+    }
+}
+
+/// Write the stores now, replacing the file atomically. The file's folder is
+/// created if it is missing.
 pub(crate) fn save(state: &mut ServerState) {
     let Some(path) = state.config.stats_file.clone() else {
         return;
@@ -532,7 +551,12 @@ pub(crate) fn save(state: &mut ServerState) {
     );
     let text = serde_json::to_string_pretty(&document).expect("stats serialize");
     let temporary = format!("{path}.tmp");
-    let result = std::fs::write(&temporary, text.as_bytes())
+    let folder = std::path::Path::new(&path)
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty());
+    let result = folder
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&temporary, text.as_bytes()))
         .and_then(|()| std::fs::rename(&temporary, &path));
     if let Err(error) = result {
         // Try again after the next delay rather than losing the change.

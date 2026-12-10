@@ -1545,6 +1545,9 @@ pub(crate) struct ServerState {
     /// this map grow without bound over the lifetime of the process.
     pub(crate) signaling_rate_windows: HashMap<String, SignalingRateWindow>,
     pub(crate) bots: Vec<ServerBot>,
+    /// The turf flag each bot was last sent to, by bot id, so a bot keeps
+    /// its flag instead of switching whenever another becomes nearer.
+    pub(crate) bot_turf_flags: std::collections::BTreeMap<u16, usize>,
     /// Phase 2 polish (P1): reusable scratch buffer for the per-tick
     /// hull snapshot the projectile step consumes. `server_tick`
     /// overwrites entries in place so the inner exact motion-sample Vec keeps

@@ -40,6 +40,7 @@ const BOT_COMBAT_AIM_STOP_DISTANCE: f32 = 96.0;
 // nonlethal even during a sustained close-range engagement.
 const BOT_FIRE_COOLDOWN_MULTIPLIER: u32 = 2;
 const BOT_NAVIGATION_STOP_DISTANCE: f32 = 12.0;
+const BOT_IDLE_HOLD_DISTANCE: f32 = 128.0;
 const BOT_PRIZE_ENERGY_FRACTION: f32 = 0.65;
 const BOT_PRIZE_SEEK_RADIUS: f32 = 640.0;
 const BOT_HUMAN_TARGET_STALE_SECONDS: u32 = 2;
@@ -239,6 +240,10 @@ pub(super) fn step_server_bots(
     let prizes = state.active_hidden_prizes.clone();
     let soccer = soccer_plan(&state);
     let turf_assignments = turf_assignments(&state, &state.zone_map().team_rules, soccer.as_ref());
+    state.bot_turf_flags = turf_assignments
+        .iter()
+        .map(|(&bot_id, &(flag, _))| (bot_id, flag))
+        .collect();
     let objective_targets = objective_targets(&state, soccer.is_none());
     let recipient_ids = state
         .clients
@@ -455,17 +460,23 @@ pub(super) fn step_server_bots(
             // when the pilot leaves safety; firing is suppressed below.
             .or(hostile_human)
             .or(prize_target)
-            .or(hostile_bot)
-            .unwrap_or(BotTarget {
-                player_id: None,
-                frequency: None,
-                x: f32::from(center.0),
-                y: f32::from(center.1),
-                velocity_x: 0.0,
-                velocity_y: 0.0,
-                in_safe_zone: false,
-                status: 0,
-            });
+            .or(hostile_bot);
+        // Nothing to do: patrol near the arena centre.
+        let patrol = target.is_none().then(|| {
+            idle_patrol_point(bot.player.id, server_tick, center, |x, y| {
+                reachable(x, y)
+                    && !world_position_in_safe_tile_for_map(
+                        map,
+                        x.round().clamp(0.0, f32::from(u16::MAX)) as u16,
+                        y.round().clamp(0.0, f32::from(u16::MAX)) as u16,
+                    )
+            })
+        });
+        let patrol = patrol.flatten();
+        let target = target.unwrap_or_else(|| {
+            let (x, y) = patrol.unwrap_or((f32::from(center.0), f32::from(center.1)));
+            point_target(x, y)
+        });
         // A far target behind walls (a pilot or prize across the map, or a
         // flag outside its route's reach) would leave the bot pushing against
         // the nearest wall or circling a dead end. In team zones it follows
@@ -487,6 +498,10 @@ pub(super) fn step_server_bots(
         })
         .flatten();
         let target = hub_detour.map_or(target, |(x, y)| point_target(x, y));
+        // An idle bot steering at its patrol point at full speed overshoots,
+        // turns and comes back, circling it. It slows down near the point
+        // instead and waits there for the next one.
+        let idle_hold = patrol.is_some() && hub_detour.is_none();
 
         // A protected human remains a presentation/navigation target, never a
         // fire target. Approach the exact authority position until the bot is
@@ -609,7 +624,14 @@ pub(super) fn step_server_bots(
         // the route's corners, but only while fast: braking a slow carrier
         // whose heading keeps shifting near a wall would pin it in place.
         let carrier_overspeed = carrier_on_route && bot.velocity_x.hypot(bot.velocity_y) > 120.0;
-        if (hostile_target_approach || carrier_overspeed)
+        // The same goes for a bot flying at a fixed point it must reach, such
+        // as a loose ball, a turf flag or its patrol point: at full speed it
+        // can't turn tightly enough to hit the point and loops around it.
+        let point_overspeed = target.player_id.is_none()
+            && !carrier_on_route
+            && !escaping_safe
+            && bot.velocity_x.hypot(bot.velocity_y) > 120.0;
+        if (hostile_target_approach || carrier_overspeed || point_overspeed || idle_hold)
             && turn_remaining > 0.125
             && !e2e_stationary_motion
         {
@@ -624,6 +646,8 @@ pub(super) fn step_server_bots(
             0.0
         } else if escaping_safe {
             8.0
+        } else if idle_hold {
+            BOT_IDLE_HOLD_DISTANCE
         } else if combat_aiming {
             // Keep closing a visible gap while aiming. Braking anywhere in
             // the full 320px engagement envelope made Extreme bots appear
@@ -1798,6 +1822,38 @@ fn nearest_point(x: f32, y: f32, points: &[(f32, f32)]) -> Option<(f32, f32)> {
     })
 }
 
+const BOT_IDLE_PATROL_RADIUS: f32 = 256.0;
+const BOT_IDLE_PATROL_TICKS: u32 = 600;
+
+/// Where an idle bot patrols: a point near the centre that changes every six
+/// seconds, so it flies a few hundred pixels, slows down and waits instead of
+/// circling one point. The first of eight directions, in a per-bot shuffled
+/// order, that the bot can reach in a straight line wins; with none, the bot
+/// steers at the centre as before.
+fn idle_patrol_point(
+    bot_id: u16,
+    server_tick: u32,
+    center: (u16, u16),
+    usable: impl Fn(f32, f32) -> bool,
+) -> Option<(f32, f32)> {
+    let (cx, cy) = (f32::from(center.0), f32::from(center.1));
+    let period = server_tick / BOT_IDLE_PATROL_TICKS;
+    let start = u32::from(bot_id)
+        .wrapping_mul(2_654_435_761)
+        .wrapping_add(period.wrapping_mul(40_503))
+        .rotate_left(7);
+    (0..8_u32)
+        .map(|step| {
+            let turn = (start.wrapping_add(step.wrapping_mul(3)) % 8) as f32 / 8.0;
+            let angle = turn * std::f32::consts::TAU;
+            (
+                cx + BOT_IDLE_PATROL_RADIUS * angle.sin(),
+                cy - BOT_IDLE_PATROL_RADIUS * angle.cos(),
+            )
+        })
+        .find(|&(x, y)| usable(x, y))
+}
+
 /// How far a target behind walls must be before a bot detours along the hub
 /// route rather than steering at it with ordinary wall avoidance.
 const BOT_HUB_DETOUR_DISTANCE: f32 = 480.0;
@@ -1975,6 +2031,9 @@ impl SoccerPlan {
 /// Turf flags bots go to claim, by bot id: the flag's index and centre. Per team about one bot in four
 /// (at least one) heads for a flag its team doesn't hold, a different flag
 /// each, nearest pairs first; a bot chasing or carrying the ball keeps to it.
+/// A bot keeps the flag it was sent to while it may still go and its team
+/// doesn't hold the flag yet: choosing afresh each tick made a bot halfway
+/// between two flags turn back and forth between them.
 /// The rest of the roster keeps fighting.
 pub(crate) fn turf_assignments(
     state: &ServerState,
@@ -2017,7 +2076,24 @@ pub(crate) fn turf_assignments(
             .filter(|&(index, _)| owners.get(index).copied() != Some(team))
             .map(|(index, tile)| (index, flag_center(tile)))
             .collect();
-        for _ in 0..team_size.div_ceil(4) {
+        let quota = team_size.div_ceil(4);
+        let mut sent = 0;
+        for (&bot_id, &flag) in &state.bot_turf_flags {
+            if sent == quota {
+                break;
+            }
+            let Some(bot_index) = bots.iter().position(|bot| bot.0 == bot_id) else {
+                continue;
+            };
+            let Some(flag_index) = flags.iter().position(|candidate| candidate.0 == flag) else {
+                continue;
+            };
+            assignments.insert(bot_id, flags[flag_index]);
+            bots.swap_remove(bot_index);
+            flags.swap_remove(flag_index);
+            sent += 1;
+        }
+        for _ in sent..quota {
             let Some((bot_index, flag_index)) = (0..bots.len())
                 .flat_map(|b| (0..flags.len()).map(move |f| (b, f)))
                 .min_by(|&(lb, lf), &(rb, rf)| {
@@ -3432,6 +3508,48 @@ mod tests {
         assert_eq!(duplicate.positions[0].position, first.positions[0].position);
         assert!(duplicate.reliable_packets.is_empty());
         assert_eq!(after_duplicate, after_first);
+    }
+
+    #[test]
+    fn an_idle_bot_patrols_near_the_centre_instead_of_circling_it() {
+        let state = std::sync::Arc::new(std::sync::Mutex::new(crate::state::ServerState {
+            config: crate::config::ServerConfig {
+                bot_count: 1,
+                ..crate::config::ServerConfig::default()
+            },
+            ..crate::state::ServerState::default()
+        }));
+        state.lock().expect("state").initialize_configured_bots();
+        let center = {
+            let guard = state.lock().expect("state");
+            let (x, y) = super::server_spawn_coordinates(guard.zone_map());
+            (f32::from(x), f32::from(y))
+        };
+        let mut path = 0.0_f32;
+        let mut farthest = 0.0_f32;
+        let mut last: Option<(f32, f32)> = None;
+        // Ticks are hundredths of a second; step at about 50 Hz for 40 s.
+        for tick in (100_u32..4100).step_by(2) {
+            step_server_bots(&state, tick);
+            let guard = state.lock().expect("state");
+            let bot = &guard.bots[0];
+            assert!(bot.alive(), "nothing threatens a lone bot");
+            if tick >= 2100 {
+                if let Some((x, y)) = last {
+                    path += (bot.x - x).hypot(bot.y - y);
+                }
+                farthest = farthest.max((bot.x - center.0).hypot(bot.y - center.1));
+            }
+            last = Some((bot.x, bot.y));
+        }
+        assert!(
+            farthest < 300.0,
+            "the bot stays near the centre ({farthest} px)"
+        );
+        assert!(
+            path < 600.0,
+            "the bot patrols instead of circling ({path} px in the last 20 s)"
+        );
     }
 
     fn isolated_solid_tile_with_open_upper_left() -> (usize, usize) {
@@ -4861,6 +4979,25 @@ mod turf_assignment_tests {
         assert_eq!(assignments[&ids[0]], (0, center((100, 90))));
         assert_eq!(assignments[&ids[1]], (1, center((110, 90))));
         assert_eq!(assignments[&ids[7]], (2, center((170, 90))));
+
+        // A bot keeps its flag after another one becomes nearer.
+        state.bot_turf_flags = assignments
+            .iter()
+            .map(|(&bot_id, &(flag, _))| (bot_id, flag))
+            .collect();
+        let saved = (state.bots[7].x, state.bots[7].y);
+        state.bots[7].x = 100.0 * TILE_SIZE_PX;
+        state.bots[7].y = 90.0 * TILE_SIZE_PX;
+        let kept = turf_assignments(&state, &rules, None);
+        assert_eq!(kept[&ids[7]], (2, center((170, 90))));
+        assert_eq!(kept, assignments);
+        state.bot_turf_flags.clear();
+        assert_eq!(
+            turf_assignments(&state, &rules, None)[&ids[7]].0,
+            0,
+            "without a kept flag the nearest is chosen"
+        );
+        (state.bots[7].x, state.bots[7].y) = saved;
 
         // Once team 0 holds flag 0, its nearest bot heads for another flag.
         state.turf = crate::team_play::TurfState::default();

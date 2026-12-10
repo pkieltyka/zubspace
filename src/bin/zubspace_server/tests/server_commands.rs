@@ -382,3 +382,42 @@ fn a_name_belongs_to_its_first_player_for_the_month() {
     drop(guard);
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn points_survive_a_stop_and_restart_into_a_missing_folder() {
+    // The file's folder does not exist yet (a fresh checkout's local/stats),
+    // and the server stops before the two-second save delay has passed.
+    let directory = std::env::temp_dir().join(format!(
+        "zubspace-stop-{}-{}",
+        std::process::id(),
+        Instant::now().elapsed().as_nanos()
+    ));
+    let path = directory.join("stats").join("17th-parallel.json");
+    let config = |state: &mut ServerState| {
+        state.config.stats_file = Some(path.to_string_lossy().into_owned());
+        state.config.persistent_points = true;
+    };
+    let november = std::time::UNIX_EPOCH + Duration::from_secs(1_796_083_100);
+    let identity = "100000000001";
+
+    let mut state = ServerState::default();
+    config(&mut state);
+    crate::monthly::load(&mut state, november).unwrap();
+    let stats = crate::state::PlayerStats {
+        assists: 0,
+        kill_points: 1234,
+        flag_points: 567,
+        wins: 8,
+        losses: 9,
+    };
+    state.identity_stats.insert(identity.to_string(), stats);
+    crate::monthly::points_changed(&mut state);
+    crate::monthly::save_pending(&mut state);
+    assert!(path.exists(), "stopping writes the unsaved change");
+
+    let mut restarted = ServerState::default();
+    config(&mut restarted);
+    crate::monthly::load(&mut restarted, november).unwrap();
+    assert_eq!(restarted.identity_stats.get(identity), Some(&stats));
+    let _ = std::fs::remove_dir_all(&directory);
+}

@@ -41,6 +41,19 @@ pub(crate) fn ship_label(
     label
 }
 
+/// The ball's throw countdown as the reference game prints it: one decimal.
+pub(crate) fn ball_throw_countdown_text(seconds: f32) -> String {
+    format!("{:.1}", seconds.max(0.0))
+}
+
+pub(crate) fn ball_throw_countdown_color(throw_blocked: bool) -> Color {
+    if throw_blocked {
+        Color::from_rgba(160, 160, 160, 255)
+    } else {
+        Color::from_rgba(255, 70, 60, 255)
+    }
+}
+
 pub(crate) fn energy_label(energy: f32, max_energy: f32) -> Option<(String, Color)> {
     if energy >= max_energy * 0.5 {
         return None;

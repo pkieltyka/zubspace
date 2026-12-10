@@ -272,17 +272,17 @@ use ui::prize_notification;
 use ui::{
     NOTIFICATION_ANCHOR_X_FRACTION, NOTIFICATION_ANCHOR_Y_FRACTION, NOTIFICATION_LIFETIME,
     NOTIFICATION_LIMIT, NOTIFICATION_TEXT_SCALE, Notification, arena_directory_notification,
-    arena_directory_panel_position, arena_directory_rows, bot_destroyed_notification,
-    client_file_request_notification, draw_player_banner, energy_alarm_active, energy_label,
-    flag_reward_notification, flag_victory_notification, frequency_change_notification,
-    koth_reset_notification, koth_time_added_notification, network_objective_status,
-    own_flag_reward_notification, personal_koth_timer_notification, player_destroyed_notification,
-    player_entered_notification, player_killed_by_notification, player_left_notification,
-    player_voice_notification, prize_notification_text, push_notification_entry,
-    server_file_transfer_notification, server_version_notification,
-    ship_frequency_change_notification, ship_label, soccer_goal_notification,
-    speed_game_over_notification, ufo_toggle_notification, update_notification_entries,
-    watched_damage_notification,
+    arena_directory_panel_position, arena_directory_rows, ball_throw_countdown_color,
+    ball_throw_countdown_text, bot_destroyed_notification, client_file_request_notification,
+    draw_player_banner, energy_alarm_active, energy_label, flag_reward_notification,
+    flag_victory_notification, frequency_change_notification, koth_reset_notification,
+    koth_time_added_notification, network_objective_status, own_flag_reward_notification,
+    personal_koth_timer_notification, player_destroyed_notification, player_entered_notification,
+    player_killed_by_notification, player_left_notification, player_voice_notification,
+    prize_notification_text, push_notification_entry, server_file_transfer_notification,
+    server_version_notification, ship_frequency_change_notification, ship_label,
+    soccer_goal_notification, speed_game_over_notification, ufo_toggle_notification,
+    update_notification_entries, watched_damage_notification,
 };
 mod visibility;
 use visibility::{

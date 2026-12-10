@@ -282,8 +282,7 @@ nothing.
 ## Arena score leader
 
 The currently playing pilot with the highest total score (kill points plus flag
-points) has the original gold rotating Subspace shield to the left of their ship
-name. Server bots participate too, and the leader sees it on their own ship.
+points) has the original gold rotating Subspace shield after their ship name. Server bots participate too, and the leader sees it on their own ship.
 Spectators are excluded; tied scores go to the lowest player ID. Death and
 respawn retain eligibility, while leaving or switching to spectator promotes
 the next eligible player. Selection uses the full authoritative arena roster,
@@ -413,11 +412,16 @@ passwords, so a player who clears their browser data or changes browser or
 device can't use their name until the month ends.
 
 The stores and the name claims live in one JSON file, `stats_file`, stamped with its month and
-rewritten two seconds after a change (`src/bin/zubspace_server/monthly.rs`):
+rewritten two seconds after a change (`src/bin/zubspace_server/monthly.rs`). A server stopped with
+SIGINT or SIGTERM (Ctrl+C, `make stop`, `docker stop`) writes any change not yet saved before it
+exits. The file's folder is created if it is missing. A relative path is taken from the folder the
+server starts in. The file must outlive the server: not `/tmp`, which a reboot empties, and not a
+container's own disk, which a rebuild replaces (mount a volume at `/var/lib/zubspace`). If the file
+is missing at startup the server logs `monthly_stats_missing` and the month starts empty.
 
 | Setting | Environment | Default | 17th Parallel |
 | --- | --- | --- | --- |
-| `stats_file` | `ZUBSPACE_SERVER_STATS_FILE` | empty (none) | a file in `/var/lib/zubspace` |
+| `stats_file` | `ZUBSPACE_SERVER_STATS_FILE` | empty (none) | `local/stats/17th-parallel.json` |
 | `persistent_points` | `ZUBSPACE_SERVER_PERSISTENT_POINTS` | `false` | `true` |
 | `bounty_records` | `ZUBSPACE_SERVER_BOUNTY_RECORDS` | `false` | `true` |
 
@@ -565,7 +569,10 @@ picks one goal, in order:
    unless they have X-Radar.
 4. Pick up a nearby prize (within 640 px) when below 65% energy.
 5. Fight another bot, if humans are present but it has none assigned.
-6. Otherwise, hold near the map centre.
+6. Otherwise, patrol near the map centre: every six seconds the bot picks a
+   point 256 px from the centre that it can reach in a straight line, flies
+   there, slows down within 128 px of it and waits. With no such point it
+   steers at the centre itself.
 
 Bots fly with their ship's real turning, thrust and speed, collide with walls,
 doors and bricks, and aim with the tier's lead and accuracy. They use their
@@ -627,6 +634,14 @@ Your team's payout shows as "Reward: N points".
   still work. The server refuses those weapons from a carrier, human or bot.
   With either setting at 1 those keys fire as usual. A carried ball is thrown
   by itself after the ship's `SoccerThrowTime`.
+- **Throw delay:** picking up the ball blocks a throw for the ship's bomb fire
+  delay (`BombFireDelay`), as in the reference game. Firing during that time
+  does nothing and is not queued. On 17th Parallel that is 10 seconds for the
+  Weasel, whose ball throws itself at 12 seconds.
+- **Name tags:** a carrier's name ends in "(Ball)", in red for an enemy and in
+  team yellow for a teammate. Over your own name a countdown shows the seconds
+  until the ball throws itself: grey while the pickup still blocks a throw,
+  red once firing would throw it.
 - **Goals:** `Mode=1` gives each team the goals on its own half. Team 0 scores
   in the east goals and team 1 in the west ones. On the radar and the full map
   your own goals are teammate yellow and the other team's are enemy grey-blue.
@@ -664,7 +679,9 @@ below.
 
 **Bots claim turf.** On each team about one bot in four (at least one), other
 than the ball chaser and carrier, heads for the nearest turf flag its team
-doesn't hold, each to a different flag. Each flag has a route map over the
+doesn't hold, each to a different flag. A bot keeps its flag until its team
+holds it or the bot is needed for the ball, rather than switching whenever
+another flag becomes nearer. Each flag has a route map over the
 256 tiles around it, built when the zone loads (about half a megabyte each),
 so these bots find their way into the mazes the flags sit in. The rest keep
 fighting.

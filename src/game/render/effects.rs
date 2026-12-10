@@ -54,6 +54,7 @@ impl Game {
                     decoy.frequency,
                     self.viewer_frequency(),
                     false,
+                    false,
                 ),
                 // A bot's decoy wears the bot icon too, or it would give
                 // itself away.

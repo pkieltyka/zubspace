@@ -235,6 +235,29 @@ pub(crate) const DOOR_FIRST_TILE_ID: u8 = 162;
 pub(crate) const DOOR_LAST_TILE_ID: u8 = 169;
 pub(crate) const OPEN_DOOR_TILE_ID: u8 = DOOR_LAST_TILE_ID + 1;
 pub(crate) const DOOR_MODE_LOCAL_INCREMENT: i16 = i16::MIN;
+/// Set by SIGINT or SIGTERM; the main loop saves pending monthly stats and
+/// returns at its next pass instead of the process dying mid-save.
+static STOP_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn request_stop(_signal: libc::c_int) {
+    STOP_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn install_stop_handlers() {
+    let handler = request_stop as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // Only an atomic store runs in the handler, which is signal-safe.
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
+    }
+}
+
+/// Save what the stats store has not written yet, then report the stop.
+fn stop_server(state: &Arc<Mutex<ServerState>>, reason: &str) {
+    monthly::save_pending(&mut state.lock().expect("server state should not be poisoned"));
+    info!(reason, "zubspace server stopped");
+}
+
 fn main() -> io::Result<()> {
     let started_at = Instant::now();
     let config = ServerConfig::from_env_args(env::args()).map_err(|err| {
@@ -287,6 +310,7 @@ fn main() -> io::Result<()> {
         std::time::SystemTime::now(),
     )
     .map_err(|err| std::io::Error::other(err))?;
+    install_stop_handlers();
     let _metrics_listener = observability::start_metrics_listener(&state, started_at)?;
     info!(
         bind = %config.listen_addr,
@@ -371,9 +395,13 @@ fn main() -> io::Result<()> {
             };
             println!("{}", admin_command_response(&state, &command));
             if command == AdminCommand::Shutdown {
-                info!("zubspace server stopped");
+                stop_server(&state, "admin command");
                 return Ok(());
             }
+        }
+        if STOP_REQUESTED.load(std::sync::atomic::Ordering::SeqCst) {
+            stop_server(&state, "signal");
+            return Ok(());
         }
 
         let now = Instant::now();

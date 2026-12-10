@@ -7271,6 +7271,7 @@ mod tests {
         let mut follow_flips = 0;
         let mut previous_follow_y = 0;
         let mut samples = Vec::new();
+        let mut farthest = 0.0_f32;
         for tick in 1..=600 {
             run_server_tick_at_tick(&state, Instant::now(), tick);
             let mut guard = state.lock().expect("state");
@@ -7283,6 +7284,7 @@ mod tests {
             let bot = &guard.bots[0];
             min_y = min_y.min(bot.y);
             max_y = max_y.max(bot.y);
+            farthest = farthest.max((bot.x - start.0).hypot(bot.y - start.1));
             if bot.wall_follow_y != 0
                 && previous_follow_y != 0
                 && bot.wall_follow_y != previous_follow_y
@@ -7313,9 +7315,11 @@ mod tests {
         let guard = state.lock().expect("state");
         let bot = &guard.bots[0];
         let displacement = (bot.x - start.0).hypot(bot.y - start.1);
+        // A patrolling bot can come back near its start; measure the
+        // excursion, not where the final sample happens to fall.
         assert!(
-            displacement >= 96.0,
-            "retained Extreme wall fixture must move materially instead of oscillating: start={start:?} end=({}, {}) velocity=({}, {}) follow=({}, {}) deadline={:?} range_y={min_y}..{max_y} flips={follow_flips} samples={samples:?} displacement={displacement}",
+            farthest >= 96.0,
+            "retained Extreme wall fixture must move materially instead of oscillating: farthest={farthest} start={start:?} end=({}, {}) velocity=({}, {}) follow=({}, {}) deadline={:?} range_y={min_y}..{max_y} flips={follow_flips} samples={samples:?} displacement={displacement}",
             bot.x,
             bot.y,
             bot.velocity_x,

@@ -9,6 +9,13 @@ const MAX_PREDICTED_BOMB_DRAW_TRACE_ENTRIES: usize = 64;
 impl Game {
     pub(in crate::game::render) fn draw_network_players(&self, projectile_partial: f32) {
         let leader_id = self.arena_score_leader_id();
+        let ball_carriers: Vec<u16> = self
+            .network_world
+            .powerballs
+            .values()
+            .filter(|ball| ball.carried)
+            .filter_map(|ball| ball.owner_id)
+            .collect();
         let viewer_frequency = self.viewer_frequency();
         let viewer_xradar = self.ship.xradar;
         // Sprite/projectile draw evidence is a trace-only diagnostic. It must
@@ -111,7 +118,13 @@ impl Game {
                         player.frequency == viewer_frequency,
                     );
                 }
-                let label = ship_label(&player.name, player.bounty as u32, player.flags > 0, false);
+                let carrying_ball = ball_carriers.contains(&player.player_id);
+                let label = ship_label(
+                    &player.name,
+                    player.bounty as u32,
+                    player.flags > 0,
+                    carrying_ball,
+                );
                 // Other players' energy is shown only in debug mode.
                 let energy = crate::browser_metrics::debug_mode()
                     .then(|| player.display_energy())
@@ -129,6 +142,7 @@ impl Game {
                         player.frequency,
                         viewer_frequency,
                         player.flags > 0,
+                        carrying_ball,
                     ),
                     super::NameMarks {
                         leader: leader_id == Some(player.player_id),
@@ -150,7 +164,13 @@ impl Game {
                 })
                 .enumerate()
             {
-                let label = ship_label(&child.name, child.bounty as u32, child.flags > 0, false);
+                let child_ball = ball_carriers.contains(&child.player_id);
+                let label = ship_label(
+                    &child.name,
+                    child.bounty as u32,
+                    child.flags > 0,
+                    child_ball,
+                );
                 self.draw_ship_name(
                     pos,
                     name_line + index + 1,
@@ -159,6 +179,7 @@ impl Game {
                         child.frequency,
                         viewer_frequency,
                         child.flags > 0,
+                        child_ball,
                     ),
                     super::NameMarks {
                         leader: leader_id == Some(child.player_id),

@@ -32,35 +32,11 @@ impl Game {
         set_camera(&self.camera);
     }
 
-    /// `extra_left` moves the badge further left, past a bot icon.
-    fn draw_camera_relative_leader_badge(&self, offset: Vec2, label: &str, extra_left: f32) {
+    /// The score leader's spinning badge just right of a centred name.
+    fn draw_camera_relative_leader_badge(&self, offset: Vec2, label: &str) {
         let scale = SHIP_LABEL_FONT_SIZE as f32 / self.assets.tall_font.line_height();
-        let anchor = camera_relative_ship_label_position(
-            &self.camera,
-            offset,
-            vec2(screen_width(), screen_height()),
-        );
-        // Keep the name's existing anchor and native bitmap font unchanged.
-        // The 16px badge sits immediately left of the complete name label.
-        let x = (anchor.x
-            - self.assets.tall_font.measure_width_scaled(label, scale) * 0.5
-            - 20.0
-            - extra_left)
-            .floor();
-        let y = (anchor.y - 8.0).floor();
-        set_default_camera();
-        draw_texture_ex(
-            &self.assets.leader_badge.texture,
-            x,
-            y,
-            WHITE,
-            DrawTextureParams {
-                dest_size: Some(self.assets.leader_badge.frame_size),
-                source: Some(self.assets.leader_badge.source_at(get_time() as f32)),
-                ..Default::default()
-            },
-        );
-        set_camera(&self.camera);
+        let half = self.assets.tall_font.measure_width_scaled(label, scale) * 0.5;
+        self.draw_camera_relative_badge_at_left(offset + vec2(half + SHIP_NAME_BADGE_GAP, 0.0));
     }
 
     /// Where line `line` of a ship's names goes: line 0 is the ship's own
@@ -84,7 +60,7 @@ impl Game {
     }
 
     /// A ship's name label (`Name(bounty)`), placed per the player's choice,
-    /// with the score leader's badge before it and the bot icon after it as
+    /// with the bot icon before it and the score leader's badge after it as
     /// `marks` says.
     pub(in crate::game::render) fn draw_ship_name(
         &self,
@@ -111,31 +87,34 @@ impl Game {
         color: TextColor,
         marks: NameMarks,
     ) {
-        // Marks go before the name: the leader's badge, then the bot icon.
+        // The bot icon goes before the name and the leader's badge after it,
+        // where the reference game puts its spinning logo.
         let (mut offset, align) = self.ship_name_placement(ship_offset, line);
         if align == TextAlign::Left {
-            // Each mark takes the name's place and pushes the name right.
-            if marks.leader {
-                self.draw_camera_relative_badge_at_left(offset);
-                offset += vec2(SHIP_NAME_BADGE_WIDTH, 0.0);
-            }
+            // The bot icon takes the name's place and pushes the name right.
             if marks.bot {
                 self.draw_camera_relative_bot_icon(offset, 0.0, color);
                 offset += vec2(BOT_ICON_SPACE, 0.0);
             }
             self.draw_camera_relative_ship_label_text_aligned(offset, label, color, align);
+            if marks.leader {
+                let scale = SHIP_LABEL_FONT_SIZE as f32 / self.assets.tall_font.line_height();
+                let width = self.assets.tall_font.measure_width_scaled(label, scale);
+                self.draw_camera_relative_badge_at_left(
+                    offset + vec2(width + SHIP_NAME_BADGE_GAP, 0.0),
+                );
+            }
             return;
         }
-        // A centred name keeps its place; the marks sit to its left.
+        // A centred name keeps its place; the marks sit either side of it.
         self.draw_camera_relative_ship_label_text_aligned(offset, label, color, align);
-        let bot_space = if marks.bot { BOT_ICON_SPACE } else { 0.0 };
         if marks.bot {
             let scale = SHIP_LABEL_FONT_SIZE as f32 / self.assets.tall_font.line_height();
             let half = self.assets.tall_font.measure_width_scaled(label, scale) * 0.5;
             self.draw_camera_relative_bot_icon(offset, -half - BOT_ICON_SPACE, color);
         }
         if marks.leader {
-            self.draw_camera_relative_leader_badge(offset, label, bot_space);
+            self.draw_camera_relative_leader_badge(offset, label);
         }
     }
 
@@ -210,34 +189,40 @@ impl Game {
         marks: NameMarks,
         energy: Option<(String, Color)>,
     ) -> usize {
-        self.draw_camera_relative_ship_name_and_energy(
+        self.draw_camera_relative_ship_name_and_status(
             ship_pos - self.camera.target,
             label,
             color,
             marks,
-            energy,
+            energy.as_slice(),
         )
     }
 
-    fn draw_camera_relative_ship_name_and_energy(
+    /// A ship's name with status lines (the ball's throw countdown, low
+    /// energy) in the order given, top to bottom. Above the ship they stack
+    /// over the centred name; at the lower right they take the first lines
+    /// and the name follows them, as in the reference game. Returns the line
+    /// the name took.
+    fn draw_camera_relative_ship_name_and_status(
         &self,
         ship_offset: Vec2,
         label: &str,
         color: TextColor,
         marks: NameMarks,
-        energy: Option<(String, Color)>,
+        status: &[(String, Color)],
     ) -> usize {
-        let name_line = ship_name_line(self.display.name_below_right, energy.is_some());
+        let name_line = ship_name_line(self.display.name_below_right, status.len());
         self.draw_camera_relative_ship_name(ship_offset, name_line, label, color, marks);
-        if let Some((text, energy_color)) = energy {
+        for (index, (text, status_color)) in status.iter().enumerate() {
             if self.display.name_below_right {
-                let (offset, align) = self.ship_name_placement(ship_offset, 0);
-                self.draw_camera_relative_ship_label_aligned(offset, &text, energy_color, align);
+                let (offset, align) = self.ship_name_placement(ship_offset, index);
+                self.draw_camera_relative_ship_label_aligned(offset, text, *status_color, align);
             } else {
+                let above = (status.len() - index) as f32;
                 self.draw_camera_relative_ship_label(
-                    ship_offset + vec2(0.0, -48.0),
-                    &text,
-                    energy_color,
+                    ship_offset + vec2(0.0, -34.0 - 14.0 * above),
+                    text,
+                    *status_color,
                 );
             }
         }
@@ -375,15 +360,15 @@ impl Game {
 
 /// The line a ship's name takes: below its low-energy reading at the lower
 /// right, otherwise the first line.
-fn ship_name_line(name_below_right: bool, energy_shown: bool) -> usize {
-    usize::from(name_below_right && energy_shown)
+fn ship_name_line(name_below_right: bool, status_lines: usize) -> usize {
+    if name_below_right { status_lines } else { 0 }
 }
 
 /// Lower-right name anchor relative to the ship centre, measured from the
 /// reference game's screenshots (the name starts 14 px right, centred 20 px down).
 const SHIP_NAME_BELOW_RIGHT_OFFSET: Vec2 = vec2(14.0, 20.0);
-/// Horizontal room the leader badge takes before a lower-right name.
-const SHIP_NAME_BADGE_WIDTH: f32 = 16.0;
+/// Space between the end of a name and the leader badge after it.
+const SHIP_NAME_BADGE_GAP: f32 = 4.0;
 /// The bot icon's 8 pixels plus a 3-pixel gap before the name.
 pub(in crate::game) const BOT_ICON_SPACE: f32 = 11.0;
 
@@ -462,12 +447,16 @@ fn ship_label_objective_color() -> TextColor {
     TextColor::DarkRed
 }
 
+/// A name's colour: red for a flag carrier, or for an enemy carrying the
+/// ball (a teammate with the ball stays yellow, as in the reference game),
+/// otherwise yellow for teammates and blue for enemies.
 pub(super) fn ship_label_color_for_frequency(
     player_frequency: u16,
     viewer_frequency: u16,
-    objective_carrier: bool,
+    flag_carrier: bool,
+    ball_carrier: bool,
 ) -> TextColor {
-    if objective_carrier {
+    if flag_carrier || (ball_carrier && player_frequency != viewer_frequency) {
         ship_label_objective_color()
     } else if player_frequency == viewer_frequency {
         ship_label_team_color()
@@ -482,17 +471,18 @@ mod tests {
 
     #[test]
     fn low_energy_pushes_a_lower_right_name_down_one_line() {
-        assert_eq!(ship_name_line(false, false), 0);
+        assert_eq!(ship_name_line(false, 0), 0);
         assert_eq!(
-            ship_name_line(false, true),
+            ship_name_line(false, 2),
             0,
-            "above the ship, energy sits over the name"
+            "above the ship, status lines sit over the name"
         );
-        assert_eq!(ship_name_line(true, false), 0);
+        assert_eq!(ship_name_line(true, 0), 0);
+        assert_eq!(ship_name_line(true, 1), 1, "energy takes the name's line");
         assert_eq!(
-            ship_name_line(true, true),
-            1,
-            "energy takes the name's line"
+            ship_name_line(true, 2),
+            2,
+            "the ball countdown and energy both come before the name"
         );
     }
 
@@ -546,20 +536,30 @@ mod tests {
     #[test]
     fn ship_label_color_matches_reference_game_team_enemy_priority() {
         assert_eq!(
-            ship_label_color_for_frequency(7, 7, false),
+            ship_label_color_for_frequency(7, 7, false, false),
             ship_label_team_color()
         );
         assert_eq!(
-            ship_label_color_for_frequency(8, 7, false),
+            ship_label_color_for_frequency(8, 7, false, false),
             ship_label_enemy_color()
         );
         assert_eq!(
-            ship_label_color_for_frequency(7, 7, true),
+            ship_label_color_for_frequency(7, 7, true, false),
             ship_label_objective_color()
         );
         assert_eq!(
-            ship_label_color_for_frequency(8, 7, true),
+            ship_label_color_for_frequency(8, 7, true, false),
             ship_label_objective_color()
+        );
+        // An enemy carrying the ball is red; a teammate carrying it stays
+        // yellow (PlayerManager::RenderPlayerName).
+        assert_eq!(
+            ship_label_color_for_frequency(8, 7, false, true),
+            ship_label_objective_color()
+        );
+        assert_eq!(
+            ship_label_color_for_frequency(7, 7, false, true),
+            ship_label_team_color()
         );
     }
 }

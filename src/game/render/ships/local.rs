@@ -29,13 +29,36 @@ impl Game {
             .scope
             .player_id
             .is_some_and(|id| self.arena_score_leader_id() == Some(id));
-        self.draw_camera_relative_ship_name_and_energy(
+        let status: Vec<(String, Color)> = self
+            .ball_throw_countdown_label()
+            .into_iter()
+            .chain(energy_label(
+                self.visible_hud_energy(),
+                self.ship.max_energy,
+            ))
+            .collect();
+        self.draw_camera_relative_ship_name_and_status(
             Vec2::ZERO,
             &label,
             ship_label_team_color(),
             super::NameMarks { leader, bot: false },
-            energy_label(self.visible_hud_energy(), self.ship.max_energy),
+            &status,
         );
+    }
+
+    /// The seconds until a carried ball throws itself, over the carrier's own
+    /// name as in the reference game. It is grey while picking up the ball
+    /// still blocks a throw (the ship's bomb fire delay) and red once firing
+    /// would throw it.
+    fn ball_throw_countdown_label(&self) -> Option<(String, Color)> {
+        if !self.powerball.carried || self.ship_tuning().soccer_ball_throw_timer <= 0.0 {
+            return None;
+        }
+        let throw_blocked = self.ship.bullet_cooldown > 0.0 && self.ship.bomb_cooldown > 0.0;
+        Some((
+            ball_throw_countdown_text(self.powerball.carry_timer),
+            ball_throw_countdown_color(throw_blocked),
+        ))
     }
 
     pub(in crate::game::render) fn draw_spectator_marker(&self) {

@@ -38,8 +38,12 @@ bot_kills_earn_no_points = true
 friendly_bomb_blasts = true
 # Players' points, wins and losses survive restarts, and each ship's highest
 # bounties this month are kept for ?bounty. Both clear at the start of each
-# UTC month. Off unless set; both need stats_file (instance).
-stats_file = "/tmp/zubspace-17th-parallel-stats.json"
+# UTC month. Off unless set; both need stats_file (instance). The file is
+# relative to the folder the server starts in: `make start` runs it from the
+# checkout, so it lands in the git-ignored local/ and survives rebuilds and
+# reboots (a /tmp file was emptied by a reboot, losing everyone's points). In a
+# container, point it into a volume mounted at /var/lib/zubspace instead.
+stats_file = "local/stats/17th-parallel.json"
 persistent_points = true
 bounty_records = true
 

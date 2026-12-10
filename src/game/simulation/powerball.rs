@@ -34,7 +34,17 @@ impl Game {
                     );
             }
             self.powerball.vel = Vec2::ZERO;
-            self.powerball.carry_timer = 0.0;
+            // The server throws a carried ball by itself once the ship's
+            // SoccerThrowTime has passed since the pickup. Count it down here
+            // from the moment the pickup arrives, for the name tag's countdown
+            // as in the reference game; it is presentation only.
+            self.powerball.carry_timer = if !self.powerball.carried {
+                0.0
+            } else if !was_carried {
+                self.ship_tuning().soccer_ball_throw_timer
+            } else {
+                (self.powerball.carry_timer - dt).max(0.0)
+            };
             self.powerball.pass_cooldown = 0.0;
             self.powerball_trails.clear();
             let pickup_radius = self.ship_tuning().soccer_ball_proximity;
@@ -387,10 +397,20 @@ mod tests {
             },
         );
 
+        let ship = game.ship.ship_type;
+        game.tuning.ships[ship].soccer_ball_throw_timer = 12.0;
         game.update_powerball(1.0 / 60.0);
 
         assert!(game.powerball.carried);
         assert_eq!(game.powerball.ball_id, 2);
+        // The throw countdown starts at the ship's SoccerThrowTime and runs
+        // down while the ball stays carried.
+        let throw_time = 12.0;
+        assert_eq!(game.powerball.carry_timer, throw_time);
+        game.update_powerball(0.5);
+        assert!((game.powerball.carry_timer - (throw_time - 0.5)).abs() < 1e-4);
+        game.network_world.powerballs.clear();
+        game.update_powerball(1.0 / 60.0);
         assert_eq!(game.powerball.carry_timer, 0.0);
     }
 
