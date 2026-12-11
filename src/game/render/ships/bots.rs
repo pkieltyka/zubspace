@@ -39,12 +39,20 @@ impl Game {
             } else {
                 ship_label_enemy_color()
             };
-            self.draw_ship_label_text(bot.pos + vec2(0.0, -34.0), &label, label_color);
-            if crate::browser_metrics::debug_mode()
-                && let Some((energy, color)) = energy_label(bot.energy, bot.max_energy)
-            {
-                self.draw_ship_label(bot.pos + vec2(0.0, -48.0), &energy, color);
-            }
+            // Bot energy is shown only in debug mode.
+            let energy = crate::browser_metrics::debug_mode()
+                .then(|| energy_label(bot.energy, bot.max_energy))
+                .flatten();
+            self.draw_ship_name_and_energy(
+                bot.pos,
+                &label,
+                label_color,
+                super::NameMarks {
+                    leader: false,
+                    bot: true,
+                },
+                energy,
+            );
         }
     }
 }

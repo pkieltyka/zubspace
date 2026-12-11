@@ -25,7 +25,11 @@ test('normal rejection messages distinguish name, population and connection fail
   assert.equal(admission.message(3), 'Unable to connect. Please try again.');
   assert.equal(admission.message(5), 'Use 1–14 letters, numbers, !, *, - or _, with single spaces between words.');
   assert.match(admission.message(6), /blocking the UDP traffic.*Try another network/);
-  for (const code of [0, -1, 7, '1', '4', '5', 'toString', '__proto__']) assert.equal(admission.message(code), null);
+  assert.match(admission.message(7), /one zone at a time.*Pick the open zone/);
+  assert.match(admission.message(8), /hosted on another Zubspace server/);
+  assert.match(admission.message(9), /plays only its own zone/);
+  assert.match(admission.message(10), /belongs to another player this month/);
+  for (const code of [0, -1, 11, '1', '4', '5', '7', 'toString', '__proto__']) assert.equal(admission.message(code), null);
 });
 
 test('player name normalization matches the shared server vectors without filtering or truncating', () => {

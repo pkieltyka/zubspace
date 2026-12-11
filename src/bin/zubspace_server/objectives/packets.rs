@@ -201,6 +201,7 @@ pub(crate) fn powerball_state_packet(
     server_tick: u32,
     action_id: u32,
     outcome: u8,
+    carrier_position: Option<(u16, u16)>,
 ) -> Vec<u8> {
     let (state, x, y, velocity_x, velocity_y, owner_id, owner_frequency, pickup_unlock_tick) =
         match ball.state {
@@ -230,10 +231,12 @@ pub(crate) fn powerball_state_packet(
                 lineage.map(|(_, frequency)| frequency),
                 pickup_unlock_tick,
             ),
+            // The carrier's position, so a client too far away to be sent
+            // the carrier can still place the ball on its radar and map.
             PowerballState::Carried { carrier } => (
                 crate::objective_protocol::ObjectiveStateUpdate::STATE_CARRIED,
-                0,
-                0,
+                carrier_position.map_or(0, |(x, _)| x),
+                carrier_position.map_or(0, |(_, y)| y),
                 0,
                 0,
                 Some(carrier.player_id()),

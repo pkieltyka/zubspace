@@ -8,6 +8,7 @@ mod messages;
 mod metrics;
 mod network_notice;
 mod scoreboard;
+pub(in crate::game) use scoreboard::PlayerListView;
 
 use gauges::{
     REFERENCE_GAME_HEALTHBAR_HEIGHT, REFERENCE_GAME_HEALTHBAR_SOURCE,
@@ -104,7 +105,14 @@ impl Game {
             self.network_world.koth_timer,
             self.network_world.ufo_available,
         ) {
-            let y = HUD_TEXT_Y + hud_lines.len() as f32 * HUD_LINE_SPACING;
+            let mut y = HUD_TEXT_Y + hud_lines.len() as f32 * HUD_LINE_SPACING;
+            if self.scoreboard_visible {
+                // The player list opens over this corner; the score moves to
+                // just below it rather than hiding under it.
+                let lines = self.player_list_lines();
+                let (list, _) = self.player_list_geometry(screen_width(), screen_height(), &lines);
+                y = y.max(list.y + list.h + 4.0);
+            }
             self.assets.tall_font.draw_scaled(
                 &network_status,
                 HUD_TEXT_X,
@@ -126,9 +134,15 @@ impl Game {
 
         if !self.spectator_mode {
             self.draw_timed_indicators();
-            self.draw_item_indicators();
         }
-        self.draw_weapon_status_indicators();
+        if self.display.text_status && !self.spectator_mode {
+            self.draw_text_status_column();
+        } else {
+            if !self.spectator_mode {
+                self.draw_item_indicators();
+            }
+            self.draw_weapon_status_indicators();
+        }
         self.draw_chat();
         self.draw_notifications();
         let cooldown_text = connection_cooldown_text(
@@ -154,13 +168,15 @@ impl Game {
         if crate::browser_metrics::debug_mode() && self.arena_directory_visible {
             self.draw_arena_directory();
         }
-        if !self.scoreboard_visible {
-            self.draw_menu();
+        // Space toggles the list, which stays up while flying, so it draws
+        // under the Esc menu and the full map rather than replacing them.
+        if self.scoreboard_visible {
+            self.draw_scoreboard();
+            self.draw_player_list_frame_rate();
         }
+        self.draw_menu();
         self.draw_radar();
-        if !self.scoreboard_visible
-            && (is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt))
-        {
+        if is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt) {
             self.draw_full_map_overlay();
         }
         // F9 toggles `developer_overlay` (`src/input.rs`), and the draw used to ignore that flag entirely, so the
@@ -168,10 +184,6 @@ impl Game {
         // appeared to do nothing. Honour the toggle it already has.
         if crate::browser_metrics::debug_mode() && self.developer_overlay {
             self.draw_developer_overlay();
-        }
-        if self.scoreboard_visible {
-            self.draw_scoreboard();
-            self.draw_player_list_frame_rate();
         }
     }
 

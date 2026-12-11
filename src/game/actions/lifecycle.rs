@@ -306,11 +306,22 @@ impl Game {
         self.network_security_synchronized = false;
         self.outbound_input_ring.clear();
         self.map_index = index.min(self.maps.len().saturating_sub(1));
+        // Turf flags sit on the map's flag tiles. The join bootstrap delivers
+        // their ownership before a downloaded map is installed, so re-place
+        // them on every map change.
+        let flag_positions = self.maps[self.map_index].object_positions(FLAG_TILE_ID);
+        self.network_world
+            .apply_turf_flag_positions(&flag_positions);
         if self.uses_local_zone_tuning() {
             self.tuning =
                 local_zone_tuning(&self.assets.zone_tunings, &self.maps[self.map_index].name)
                     .unwrap_or_else(ArenaTuning::continuum_skirmish_default);
         }
+        // The settings packet cannot carry Zubspace's own zone rules; read
+        // them from this client's copy of the zone's settings file.
+        self.spectator_hide_concealed =
+            local_zone_tuning(&self.assets.zone_tunings, &self.maps[self.map_index].name)
+                .is_some_and(|tuning| tuning.spectator_hide_concealed);
         self.lvz_render_cache = LvzRenderCache::default();
         merge_local_zone_lvz(
             &mut self.lvz_render_cache,

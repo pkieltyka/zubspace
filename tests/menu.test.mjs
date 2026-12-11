@@ -26,6 +26,17 @@ test("menu hides unlisted zones while retaining an explicit deep link", () => {
   assert.deepEqual(JSON.parse(JSON.stringify(scope.zubspaceMenuZoneChoices(zones,"chaos-zone"))),[zones[0]]);
   assert.deepEqual(JSON.parse(JSON.stringify(scope.zubspaceMenuZoneChoices(zones,"extreme"))),zones.slice(0,2));
 });
+test("every zone a bundle lists is offered in the picker", () => {
+  const zones=[{id:"chaos-zone",listed:true},{id:"extreme",listed:false},{id:"17th-parallel",listed:true}];
+  assert.deepEqual(JSON.parse(JSON.stringify(scope.zubspaceMenuZoneChoices(zones,"chaos-zone"))).map(z=>z.id),["chaos-zone","17th-parallel"]);
+});
+test("a refused join for a busy zone explains the one-zone-at-a-time rule", () => {
+  const message = scope.zubspaceMenuAdmission.message(7);
+  assert.match(message, /one zone at a time/);
+  assert.match(scope.zubspaceMenuAdmission.message(8), /another Zubspace server/);
+  assert.match(scope.zubspaceMenuAdmission.message(9), /plays only its own zone/);
+  assert.equal(scope.zubspaceMenuAdmission.message(10), null);
+});
 
 test("desktop-only join detects phones and iPads without rejecting touch laptops or small windows", () => {
   const mobile = scope.zubspaceMenuIsMobileDevice;
@@ -210,4 +221,108 @@ test('controls default to Modern and remember every guide choice across page loa
   assert.equal(blocked.dialog.dataset.layout, '2');
   blocked.buttons[0].dispatchEvent(new Event('click'));
   assert.equal(blocked.dialog.dataset.layout, 'all');
+});
+test("the menu starts on the zone the server plays unless the URL names one", () => {
+  const start = (query, zones) => scope.zubspaceMenuStartingZone(new URLSearchParams(query), zones);
+  const zones = [{ id: "chaos-zone", default: false }, { id: "17th-parallel", default: true }];
+  assert.equal(start("", zones), "17th-parallel");
+  assert.equal(start("zone=chaos-zone", zones), "chaos-zone");
+  assert.equal(start("arena=extreme", zones), "extreme");
+  assert.equal(start("", [{ id: "chaos-zone" }]), "chaos-zone", "no server default keeps Chaos");
+  assert.equal(start("", undefined), "chaos-zone");
+});
+test("random player names always pass the name rules", () => {
+  const seen = new Set();
+  for (let i = 0; i < 500; i++) {
+    const name = scope.zubspaceRandomPlayerName();
+    assert.ok(scope.zubspacePlayerName.valid(name), name);
+    seen.add(name);
+  }
+  assert.ok(seen.size > 50, "names vary");
+  for (const fixed of [0, 0.4999, 0.5, 0.9999]) {
+    assert.ok(scope.zubspacePlayerName.valid(scope.zubspaceRandomPlayerName(() => fixed)));
+  }
+});
+
+function newsFixture(storage = new Map(), zoneId = 'chaos-zone') {
+  const panel = { hidden: true };
+  const welcome = new EventTarget();
+  welcome.open = false;
+  welcome.showModal = () => { welcome.open = true; };
+  welcome.close = () => { welcome.open = false; welcome.dispatchEvent(new Event('close')); };
+  const text = { textContent: '', scrollTop: 40 };
+  let zone = zoneId;
+  const show = scope.zubspaceCreateNewsPanel({
+    panel, text, others: [welcome], zone: () => zone,
+    storage: () => ({ getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }),
+  });
+  return { panel, welcome, text, show, setZone: value => { zone = value; } };
+}
+
+test('zone news opens once per new text and zone, always on request, as plain text', () => {
+  const storage = new Map();
+  const f = newsFixture(storage);
+  assert.equal(f.show('<b>Welcome</b>\nline two', true), true);
+  assert.equal(f.show.isOpen(), true);
+  assert.equal(f.text.textContent, '<b>Welcome</b>\nline two', 'news is text, never markup');
+  assert.equal(f.text.scrollTop, 0);
+  f.show.close();
+
+  // The same news on the next join (or another page) stays closed.
+  assert.equal(f.show('<b>Welcome</b>\nline two', true), false);
+  assert.equal(newsFixture(storage).show('<b>Welcome</b>\nline two', true), false);
+  assert.equal(f.show.isOpen(), false);
+  // Esc menu I always opens it.
+  assert.equal(f.show('<b>Welcome</b>\nline two', false), true);
+  assert.equal(f.show.isOpen(), true);
+  f.show.close();
+
+  // Edited news, or another zone's news, opens again.
+  assert.equal(f.show('Edited', true), true);
+  f.show.close();
+  f.setZone('17th-parallel');
+  assert.equal(f.show('Edited', true), true);
+  f.show.close();
+
+  // Empty news never opens by itself, and says so on request.
+  assert.equal(f.show('  \n', true), false);
+  assert.equal(f.show('', false), true);
+  assert.equal(f.text.textContent, 'This zone has no news.');
+});
+
+test('a new key press closes zone news without consuming the key', () => {
+  const f = newsFixture();
+  f.show('News', false);
+  let stopped = false, prevented = false;
+  const key = (type, repeat = false) => ({ type, repeat,
+    stopImmediatePropagation() { stopped = true; }, stopPropagation() { stopped = true; },
+    preventDefault() { prevented = true; } });
+  f.show.handleKey(key('keydown', true));
+  assert.equal(f.show.isOpen(), true, 'auto-repeat from a held key does not close it');
+  f.show.handleKey(key('keyup'));
+  assert.equal(f.show.isOpen(), true);
+  f.show.handleKey(key('keydown'));
+  assert.equal(f.show.isOpen(), false);
+  assert.equal(stopped || prevented, false, 'the game still receives the key');
+});
+
+test('zone news waits for the first-play controls welcome to close', () => {
+  const f = newsFixture();
+  f.welcome.showModal();
+  assert.equal(f.show('After the welcome', true), false);
+  assert.equal(f.show.isOpen(), false);
+  f.welcome.close();
+  assert.equal(f.show.isOpen(), true);
+  assert.equal(f.text.textContent, 'After the welcome');
+});
+
+test('zone news still works when storage is blocked', () => {
+  const panel = { hidden: true };
+  const blocked = scope.zubspaceCreateNewsPanel({
+    panel, text: { textContent: '' }, zone: () => 'chaos-zone',
+    storage: () => { throw new Error('blocked'); },
+  });
+  assert.equal(blocked('News', true), true);
+  blocked.close();
+  assert.equal(blocked('News', true), false, 'this page remembers what it showed');
 });

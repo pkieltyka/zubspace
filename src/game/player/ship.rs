@@ -112,10 +112,7 @@ impl Game {
             return canonical;
         }
         let dt = partial_seconds.min(crate::fixed_step::GAMEPLAY_STEP_SECONDS);
-        let enabled = !self.chat.active
-            && !self.menu_visible
-            && !self.scoreboard_visible
-            && !self.main_menu_requested;
+        let enabled = !self.chat.active && !self.menu_visible && !self.main_menu_requested;
         let input = read_local_player_input(enabled, render_input);
         if self.respawn_input_latch.armed {
             // Read the same latch policy without consuming a physical edge or
@@ -274,10 +271,8 @@ impl Game {
         self.last_afterburning = false;
         self.last_movement_thrust_acceleration = self.effective_thrust_acceleration();
         self.last_movement_top_speed = self.effective_top_speed();
-        let gameplay_input_enabled = !self.chat.active
-            && !self.menu_visible
-            && !self.scoreboard_visible
-            && !self.main_menu_requested;
+        let gameplay_input_enabled =
+            !self.chat.active && !self.menu_visible && !self.main_menu_requested;
         // Canonical input record. Phase 1 establishes this boundary for
         // the movement bits so the same record can later be sent to the
         // server (Phase 1b) and consumed by an authoritative physics
@@ -652,6 +647,10 @@ impl Game {
                 }
                 SemanticInputActionKind::Repel => {
                     if weapon_submission_ready
+                        && ball_carrier_should_kick(self.powerball.carried, self.tuning.allow_bombs)
+                    {
+                        self.kick_powerball_with_weapon_delay(heading);
+                    } else if weapon_submission_ready
                         && repel_weapon_available(
                             self.ship.repel_cooldown,
                             in_safe,
@@ -665,6 +664,10 @@ impl Game {
                 }
                 SemanticInputActionKind::Burst => {
                     if weapon_submission_ready
+                        && ball_carrier_should_kick(self.powerball.carried, self.tuning.allow_guns)
+                    {
+                        self.kick_powerball_with_weapon_delay(heading);
+                    } else if weapon_submission_ready
                         && self.ship.bomb_cooldown <= 0.0
                         && self.ship.burst_cooldown <= 0.0
                         && special_weapon_energy_available(in_safe, self.ship.energy, 0.0)
@@ -675,6 +678,10 @@ impl Game {
                 }
                 SemanticInputActionKind::Thor => {
                     if weapon_submission_ready
+                        && ball_carrier_should_kick(self.powerball.carried, self.tuning.allow_bombs)
+                    {
+                        self.kick_powerball_with_weapon_delay(heading);
+                    } else if weapon_submission_ready
                         && can_fastshoot
                         && self.ship.bomb_cooldown <= 0.0
                         && special_weapon_energy_available(in_safe, self.ship.energy, 0.0)

@@ -23,15 +23,16 @@ impl Game {
             bounced |= bounced_at.is_some();
             match event {
                 Some(LocalBulletMotionEvent::BotHit { pos, bot_id }) => {
+                    // Every bullet that strikes a ship draws the impact burst.
                     impacts.push(pos);
                     bot_hits.push((bot_id, bullet.damage));
                     continue;
                 }
-                Some(LocalBulletMotionEvent::NetworkPlayerHit { pos }) => {
-                    // Damage is applied authoritatively by the server; the
-                    // shooter's client only renders the visual impact and
-                    // stops the bullet so it doesn't continue past the target.
-                    impacts.push(pos);
+                Some(LocalBulletMotionEvent::NetworkPlayerHit { .. }) => {
+                    // Damage is applied authoritatively by the server, which
+                    // also reports the hit; the impact burst is drawn from that
+                    // report (as for everyone's bullets), so a predicted hit
+                    // only stops the bullet and never draws a second burst.
                     continue;
                 }
                 Some(LocalBulletMotionEvent::WallImpact(pos)) => {

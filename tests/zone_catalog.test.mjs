@@ -307,7 +307,7 @@ test("zone catalog fallback is complete and survives cancel failure", async () =
   assert.doesNotMatch(source, /response\.json\s*\(/);
   assert.ok(
     source.indexOf("zubspaceResolveZoneCatalogResponse(response)") <
-      source.indexOf("installArenaCatalog(catalog.zones)"),
+      source.indexOf("installArenaCatalog(catalog.zones, catalog.remoteZones)"),
     "complete validation must precede every registration",
   );
   assert.doesNotMatch(source, /registerArenaChoice\(zone\.id/);
@@ -440,4 +440,23 @@ test("startup discovery shares one in-flight bounded request with the population
   const refresh=scope.discoverArenaChoices();assert.equal(fetches,2);
   finish(fakeResponse(["broken"]));assert.equal(await refresh,undefined);
   assert.equal(installed.length,1,"a failed refresh never installs partial or fabricated live metadata");
+});
+
+test("remote zones keep only valid http(s) links and never fail the catalog", () => {
+  const validateRemote = globalThis.zubspaceValidateRemoteZones;
+  const remote = validateRemote({ remote_zones: [
+    { id: "far-zone", display_name: "Far Zone", url: "https://far.example.com/", server_url: "https://far-server.example.com" },
+    { id: "near", display_name: "Near", url: "http://127.0.0.1:7200/" },
+    { id: "bad-link", display_name: "Bad", url: "javascript:alert(1)" },
+    { id: "bad-server", display_name: "Bad", url: "https://x.example.com/", server_url: "ftp://x.example.com" },
+    { id: "Bad Id", display_name: "Bad", url: "https://x.example.com/" },
+    { id: "far-zone", display_name: "Duplicate", url: "https://dup.example.com/" },
+    "not an object",
+  ] });
+  assert.deepEqual(JSON.parse(JSON.stringify(remote)), [
+    { id: "far-zone", display_name: "Far Zone", url: "https://far.example.com/", server_url: "https://far-server.example.com" },
+    { id: "near", display_name: "Near", url: "http://127.0.0.1:7200/", server_url: null },
+  ]);
+  assert.deepEqual([...validateRemote({})], []);
+  assert.deepEqual([...validateRemote({ remote_zones: "nope" })], []);
 });

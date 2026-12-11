@@ -18,7 +18,7 @@ which report `status: "standby"` and zero players.
 | --- | --- |
 | `/v1/status` | Process health, build commit, uptime, player and zone totals, transport diagnostics |
 | `/v1/players` | `{total_players, players: [player, ...]}` across all zones |
-| `/v1/zones` | `{total_players, zones: [summary, ...]}` |
+| `/v1/zones` | `{total_players, zones: [summary, ...], remote_zones: [link, ...]}` |
 | `/v1/zones/{id}` | One zone summary |
 | `/v1/zones/{id}/players` | `{total_players, players: [player, ...]}` for that zone |
 | `/v1/zones/{id}/status` | Zone simulation and snapshot diagnostics |
@@ -63,12 +63,18 @@ A summary has these fields, in this order:
 | `display_name` | Name shown in the menu |
 | `status` | `open` for the active zone, otherwise `standby` |
 | `default` | `true` for the active zone, which an unnamed login joins |
-| `listed` | `true` for `chaos-zone`, the zone the menu lists; others are reachable by link |
+| `listed` | `true` when the zone's `zone.bundle` says `listed=1` (embedded Chaos is listed, Extreme is not) and no `remote_zone` declares the same id. With zone switching disabled, only the open zone can be listed. The main menu shows listed zones as links; others are reachable with `?zone=<id>` |
 | `total_players` | Joined humans plus bots; 0 for a standby zone |
 | `max_players` | Configured `max_players`. Admission counts humans plus bots against the smaller of this and 500 |
 | `map` | Map file name |
 | `maxed_spawn_loadout` | Whether ships spawn with full stats and weapons |
-| `free_for_all` | Whether the zone runs free-for-all |
+| `free_for_all` | Whether the zone runs free-for-all (`false` for a team zone such as 17th Parallel) |
+
+`remote_zones` lists zones other Zubspace instances host, from the server's
+`[[remote_zone]]` config tables, in declaration order. Each link has `id`,
+`display_name`, `url` (the instance's page) and, when configured,
+`server_url` (its game server). The menu links to them; this server never
+plays them. See [deployment](deployment.md#zones-on-other-instances).
 
 The menu uses `/v1/zones` to resolve the selected zone (falling back to its
 embedded catalog if the request fails), `/v1/players` to check a name before

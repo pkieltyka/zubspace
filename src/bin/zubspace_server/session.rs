@@ -1,8 +1,13 @@
+use std::borrow::Cow;
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use super::reliable::{
-    begin_bounded_map_application_transfer, flush_bounded_map_application_transfer,
-    send_reliable_payload, send_reliable_to,
+    begin_bounded_map_application_transfer, can_retain_application_payload,
+    flush_bounded_map_application_transfer, send_reliable_payload,
 };
 use super::security::security_challenge_for_door_state;
 use super::state::ServerState;
@@ -499,16 +504,105 @@ fn enqueue_map_security_challenge(
     send_reliable_payload(client, &challenge);
 }
 
+/// Shortest time between two news transfers to one connection. A client asks
+/// once per zone entry; this stops a client that asks in a loop from making
+/// the server resend a file of up to 256 KiB on every request.
+pub(crate) const NEWS_REQUEST_INTERVAL: Duration = Duration::from_secs(5);
+/// Largest operator news file (`news_dir`) the server sends.
+pub(crate) const MAX_NEWS_DIR_FILE_BYTES: u64 = 64 * 1024;
+
 pub(crate) fn serve_news_request(state: &Arc<Mutex<ServerState>>, player_id: u16) {
-    let map = {
-        let state = state.lock().expect("server state should not be poisoned");
-        state.zone_map()
+    let now = Instant::now();
+    let (map, news_dir) = {
+        let mut state = state.lock().expect("server state should not be poisoned");
+        let map = state.zone_map();
+        let news_dir = state.config.news_dir.clone();
+        let Some(client) = state.clients.get_mut(&player_id) else {
+            return;
+        };
+        if client
+            .news_sent_at
+            .is_some_and(|sent| now.duration_since(sent) < NEWS_REQUEST_INTERVAL)
+        {
+            tracing::debug!(player_id, "zone news request ignored: asked again too soon");
+            return;
+        }
+        client.news_sent_at = Some(now);
+        (map, news_dir)
     };
-    send_reliable_to(
-        state,
-        player_id,
-        server_file_transfer(map.news_filename.as_ref(), map.news_bytes.as_ref()),
+    let news = zone_news_bytes(
+        news_dir.as_deref().map(Path::new),
+        map.zone_id.as_ref(),
+        map.news_bytes.as_ref(),
     );
+    let payload = server_file_transfer(map.news_filename.as_ref(), &news);
+    let mut state = state.lock().expect("server state should not be poisoned");
+    let Some(client) = state.clients.get_mut(&player_id) else {
+        return;
+    };
+    if !can_retain_application_payload(client, payload.len()) {
+        tracing::warn!(
+            player_id,
+            bytes = payload.len(),
+            "zone news not sent: reliable queue is full"
+        );
+        client.news_sent_at = None;
+        return;
+    }
+    send_reliable_payload(client, &payload);
+}
+
+/// The news a zone's players receive from the operator's `news_dir`, read on
+/// each request so edits apply at once:
+/// - a directory: `<news_dir>/<zone id>.txt`, one file per zone. Zone ids are
+///   lowercase letters, digits and hyphens, so the name cannot leave it;
+/// - a single file: that file, for every zone this server plays (an instance
+///   locked to one zone needs no per-zone names).
+///
+/// Otherwise, and when the zone's file is missing, the zone's bundled news.
+/// A file that cannot be read or is too large keeps it with a warning.
+pub(crate) fn zone_news_bytes<'a>(
+    news_dir: Option<&Path>,
+    zone_id: &str,
+    bundled: &'a [u8],
+) -> Cow<'a, [u8]> {
+    let Some(news_dir) = news_dir else {
+        return Cow::Borrowed(bundled);
+    };
+    let path = if news_dir.is_file() {
+        news_dir.to_path_buf()
+    } else {
+        news_dir.join(format!("{zone_id}.txt"))
+    };
+    let read = || -> std::io::Result<Option<Vec<u8>>> {
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_NEWS_DIR_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_NEWS_DIR_FILE_BYTES {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                format!("larger than {MAX_NEWS_DIR_FILE_BYTES} bytes"),
+            ));
+        }
+        Ok(Some(bytes))
+    };
+    match read() {
+        Ok(Some(bytes)) => Cow::Owned(bytes),
+        Ok(None) => Cow::Borrowed(bundled),
+        Err(error) => {
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "zone news file unusable; sending the bundled news"
+            );
+            Cow::Borrowed(bundled)
+        }
+    }
 }
 
 pub(crate) fn password_response() -> Vec<u8> {

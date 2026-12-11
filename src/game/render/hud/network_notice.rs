@@ -18,7 +18,8 @@ impl Game {
         let panel_width = text_width + text_pad_x * 2.0;
         let panel_height = text_height + text_pad_y * 2.0;
         let x = screen_width() - panel_margin - panel_width;
-        let y = 38.0;
+        // Below the energy, ping and frame-rate readouts, never over them.
+        let y = self.top_right_readouts_bottom() + 6.0;
         draw_rectangle(
             x,
             y,
@@ -115,6 +116,7 @@ fn network_notice_accent_color(color: TextColor) -> Color {
         TextColor::DarkRed => Color::from_rgba(235, 70, 60, 255),
         TextColor::Blue => Color::from_rgba(90, 155, 235, 255),
         TextColor::White => Color::from_rgba(210, 220, 230, 255),
+        TextColor::Purple => Color::from_rgba(181, 132, 239, 255),
     }
 }
 

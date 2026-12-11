@@ -2412,9 +2412,9 @@ async function main() {
           Number(process.env.ZUBSPACE_E2E_MOTION_SOAK_MS), reportStage,
           { server, turnRight: () => actor.press("ArrowRight", 150) })
       : null;
-    await actor.keyDown("Space");
+    await actor.press("Space", 60);
     let scoreboardEvidence = null;
-    await waitUntil("held-Space player list contains every configured server bot", async () => {
+    await waitUntil("toggled player list contains every configured server bot", async () => {
       const metrics = (await actor.metricsState()).uiMetrics || {};
       const botIds = (metrics.scoreboardPlayerIds || [])
         .filter((id) => id >= serverBotIdBase)
@@ -2426,8 +2426,8 @@ async function main() {
       return scoreboardEvidence.visible &&
         observedBotIds.every((id) => botIds.includes(id));
     }, 5_000);
-    await actor.keyUp("Space");
-    await waitUntil("held-Space player list closes before combat", async () =>
+    await actor.press("Space", 60);
+    await waitUntil("toggled player list closes before combat", async () =>
       (await actor.metricsState()).uiMetrics?.scoreboardVisible === false,
     5_000);
     const beforeCombat = await actor.metricsState();
@@ -3392,8 +3392,8 @@ async function main() {
     }
     const finalProvenance = await collectArtifactProvenanceAsync({ runStartedAt, e2eScript, wasm: wasmPath, clientEntry });
     assertArtifactProvenanceMatches(initialProvenance, finalProvenance);
-    await actor.keyDown("Space");
-    await waitUntil("final held-Space player list remains complete after bot death and respawn", async () => {
+    await actor.press("Space", 60);
+    await waitUntil("final toggled player list remains complete after bot death and respawn", async () => {
       const metrics = (await actor.metricsState()).uiMetrics || {};
       return metrics.scoreboardVisible === true &&
         // Chaos owns two standalone lethal weapon cycles. Extreme permits

@@ -9,6 +9,13 @@ const MAX_PREDICTED_BOMB_DRAW_TRACE_ENTRIES: usize = 64;
 impl Game {
     pub(in crate::game::render) fn draw_network_players(&self, projectile_partial: f32) {
         let leader_id = self.arena_score_leader_id();
+        let ball_carriers: Vec<u16> = self
+            .network_world
+            .powerballs
+            .values()
+            .filter(|ball| ball.carried)
+            .filter_map(|ball| ball.owner_id)
+            .collect();
         let viewer_frequency = self.viewer_frequency();
         let viewer_xradar = self.ship.xradar;
         // Sprite/projectile draw evidence is a trace-only diagnostic. It must
@@ -101,6 +108,8 @@ impl Game {
             }) {
                 self.draw_turret_sprite(pos, child.display_orientation(), WHITE);
             }
+            // Attached-turret names follow the line the pilot's name took.
+            let mut name_line = 0;
             if player_visible {
                 if player.flags > 0 {
                     self.draw_flag_sprite(
@@ -109,30 +118,38 @@ impl Game {
                         player.frequency == viewer_frequency,
                     );
                 }
-                let label = ship_label(&player.name, player.bounty as u32, player.flags > 0, false);
-                self.draw_ship_label_text(
-                    pos + vec2(0.0, -34.0),
+                let carrying_ball = ball_carriers.contains(&player.player_id);
+                let label = ship_label(
+                    &player.name,
+                    player.bounty as u32,
+                    player.flags > 0,
+                    carrying_ball,
+                );
+                // Other players' energy is shown only in debug mode.
+                let energy = crate::browser_metrics::debug_mode()
+                    .then(|| player.display_energy())
+                    .flatten()
+                    .and_then(|energy| {
+                        energy_label(
+                            energy,
+                            self.tuning.ship(player.ship as usize).energy_initial,
+                        )
+                    });
+                name_line = self.draw_ship_name_and_energy(
+                    pos,
                     &label,
                     ship_label_color_for_frequency(
                         player.frequency,
                         viewer_frequency,
                         player.flags > 0,
+                        carrying_ball,
                     ),
+                    super::NameMarks {
+                        leader: leader_id == Some(player.player_id),
+                        bot: crate::is_server_bot_id(player.player_id),
+                    },
+                    energy,
                 );
-                if leader_id == Some(player.player_id) {
-                    self.draw_camera_relative_leader_badge(
-                        pos + vec2(0.0, -34.0) - self.camera.target,
-                        &label,
-                    );
-                }
-                if crate::browser_metrics::debug_mode()
-                    && let Some(energy) = player.display_energy()
-                {
-                    let initial_energy = self.tuning.ship(player.ship as usize).energy_initial;
-                    if let Some((text, color)) = energy_label(energy, initial_energy) {
-                        self.draw_ship_label(pos + vec2(0.0, -48.0), &text, color);
-                    }
-                }
             }
             for (index, child) in children
                 .iter()
@@ -147,22 +164,28 @@ impl Game {
                 })
                 .enumerate()
             {
-                let label = ship_label(&child.name, child.bounty as u32, child.flags > 0, false);
-                self.draw_ship_label_text(
-                    pos + vec2(0.0, -50.0 - index as f32 * 16.0),
+                let child_ball = ball_carriers.contains(&child.player_id);
+                let label = ship_label(
+                    &child.name,
+                    child.bounty as u32,
+                    child.flags > 0,
+                    child_ball,
+                );
+                self.draw_ship_name(
+                    pos,
+                    name_line + index + 1,
                     &label,
                     ship_label_color_for_frequency(
                         child.frequency,
                         viewer_frequency,
                         child.flags > 0,
+                        child_ball,
                     ),
+                    super::NameMarks {
+                        leader: leader_id == Some(child.player_id),
+                        bot: crate::is_server_bot_id(child.player_id),
+                    },
                 );
-                if leader_id == Some(child.player_id) {
-                    self.draw_camera_relative_leader_badge(
-                        pos + vec2(0.0, -50.0 - index as f32 * 16.0) - self.camera.target,
-                        &label,
-                    );
-                }
             }
         }
         if trace_requested {

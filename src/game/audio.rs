@@ -70,6 +70,39 @@ impl Default for AudioVolumes {
     }
 }
 
+impl AudioVolumes {
+    /// One byte per volume in tenths (effects, chat, voice, music), the form
+    /// the page stores between visits.
+    pub(in crate::game) fn packed(&self) -> u32 {
+        [self.effects, self.chat, self.voice, self.music]
+            .iter()
+            .enumerate()
+            .map(|(index, volume)| ((volume * 10.0).round().clamp(0.0, 10.0) as u32) << (8 * index))
+            .sum()
+    }
+
+    /// The volumes saved by `packed`; out-of-range bytes count as 10.
+    pub(in crate::game) fn from_packed(packed: u32) -> Self {
+        let volume = |index: u32| audio_volume_from_command_value((packed >> (8 * index)) as u8);
+        Self {
+            effects: volume(0),
+            chat: volume(1),
+            voice: volume(2),
+            music: volume(3),
+        }
+    }
+
+    /// The volumes the player last set, or full volume.
+    pub(in crate::game) fn remembered() -> Self {
+        crate::browser_metrics::load_audio_volumes().map_or_else(Self::default, Self::from_packed)
+    }
+}
+
+/// Which engine loop should be playing: `Some(reversing)` while thrusting.
+fn thrust_loop_desired(started: bool, reversing: bool, silenced: bool) -> Option<bool> {
+    (started && !silenced).then_some(reversing)
+}
+
 pub(crate) fn audio_volume_from_command_value(value: u8) -> f32 {
     value.min(10) as f32 / 10.0
 }
@@ -150,6 +183,52 @@ impl Game {
         }
     }
 
+    /// Keeps the engine sound looping for as long as the ship thrusts.
+    /// `thrust.wa2` lasts about a second and `rev.wa2` a fifth of one, so a
+    /// single play went quiet while the key was still held. Every path that
+    /// ends thrust clears `thrust_sound_started`; this stops the loop then.
+    pub(crate) fn update_thrust_audio(&mut self) {
+        let desired = thrust_loop_desired(
+            self.thrust_sound_started,
+            self.thrust_sound_reversing,
+            self.player_respawn_timer > 0.0 || self.spectator_mode || self.main_menu_requested,
+        );
+        let restart = std::mem::take(&mut self.thrust_loop_restart);
+        if desired == self.thrust_loop_playing && !(restart && desired.is_some()) {
+            if let Some(reversing) = desired {
+                if let Some(sound) = self.thrust_loop_sound(reversing) {
+                    set_sound_volume(sound, self.effect_volume(0.22));
+                }
+            }
+            return;
+        }
+        if let Some(reversing) = self.thrust_loop_playing.take() {
+            if let Some(sound) = self.thrust_loop_sound(reversing) {
+                stop_sound(sound);
+            }
+        }
+        if let Some(reversing) = desired {
+            if let Some(sound) = self.thrust_loop_sound(reversing) {
+                play_sound(
+                    sound,
+                    PlaySoundParams {
+                        looped: true,
+                        volume: self.effect_volume(0.22),
+                    },
+                );
+            }
+            self.thrust_loop_playing = Some(reversing);
+        }
+    }
+
+    fn thrust_loop_sound(&self, reversing: bool) -> Option<&Sound> {
+        if reversing {
+            self.assets.reverse_thrust.as_ref()
+        } else {
+            self.assets.thrust.as_ref()
+        }
+    }
+
     pub(in crate::game) fn audio_listener_position(&self) -> Vec2 {
         if self.spectator_mode {
             self.camera.target
@@ -201,6 +280,7 @@ impl Game {
             AudioVolumeCategory::Voice => self.audio_volumes.voice = volume,
             AudioVolumeCategory::Music => self.audio_volumes.music = volume,
         }
+        crate::browser_metrics::save_audio_volumes(self.audio_volumes.packed());
         audio_volume_command_notification(category, value)
     }
 
@@ -396,6 +476,37 @@ mod tests {
         assert_eq!(game.audio_listener_position(), vec2(500.0, 600.0));
         game.spectator_mode = false;
         assert_eq!(game.audio_listener_position(), game.ship.pos);
+    }
+
+    #[test]
+    fn engine_loop_follows_thrust_and_stops_when_silenced() {
+        assert_eq!(thrust_loop_desired(false, false, false), None);
+        assert_eq!(thrust_loop_desired(true, false, false), Some(false));
+        assert_eq!(thrust_loop_desired(true, true, false), Some(true));
+        assert_eq!(thrust_loop_desired(true, true, true), None);
+    }
+
+    #[test]
+    fn audio_volumes_survive_packing_for_storage() {
+        let volumes = AudioVolumes {
+            effects: 0.3,
+            chat: 0.0,
+            voice: 1.0,
+            music: 0.7,
+        };
+        let packed = volumes.packed();
+        assert_eq!(packed, 3 | (10 << 16) | (7 << 24));
+        let restored = AudioVolumes::from_packed(packed);
+        assert_eq!(
+            [
+                restored.effects,
+                restored.chat,
+                restored.voice,
+                restored.music
+            ],
+            [0.3, 0.0, 1.0, 0.7]
+        );
+        assert_eq!(AudioVolumes::default().packed(), 0x0a0a_0a0a);
     }
 
     #[test]

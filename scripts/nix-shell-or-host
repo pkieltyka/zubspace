@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Drop-in for the Makefile's `nix-shell -p PKG... --run 'COMMAND'`.
+#
+# With Nix installed this simply runs nix-shell. Without it, the packages must
+# already be on the host: each one is checked by the program it provides, then
+# COMMAND runs in bash. geckodriver may also be given by GECKODRIVER_BIN (the
+# browser lanes honour it), which is how to use a downloaded geckodriver when
+# the one on PATH cannot drive the installed Firefox (snap's geckodriver
+# cannot drive a deb Firefox, and vice versa). Without GECKODRIVER_BIN, an
+# executable local/bin/geckodriver in this checkout (git-ignored) is used.
+set -euo pipefail
+
+if command -v nix-shell >/dev/null 2>&1 && [[ -z "${ZUBSPACE_NO_NIX:-}" ]]; then
+  exec nix-shell "$@"
+fi
+
+packages=()
+command_text=""
+while (($#)); do
+  case "$1" in
+    -p) shift; while (($#)) && [[ "$1" != --* && "$1" != -p ]]; do packages+=("$1"); shift; done ;;
+    --run) command_text="${2:?--run needs a command}"; shift 2 ;;
+    *) echo "nix-shell-or-host: unsupported argument $1" >&2; exit 2 ;;
+  esac
+done
+[[ -n "$command_text" ]] || { echo "nix-shell-or-host: missing --run COMMAND" >&2; exit 2; }
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -z "${GECKODRIVER_BIN:-}" && -x "$repo_root/local/bin/geckodriver" ]]; then
+  export GECKODRIVER_BIN="$repo_root/local/bin/geckodriver"
+fi
+
+missing=()
+for package in "${packages[@]}"; do
+  case "$package" in
+    geckodriver)
+      driver="${GECKODRIVER_BIN:-geckodriver}"
+      if ! "$driver" --version >/dev/null 2>&1; then
+        missing+=("geckodriver (tried '$driver'; install one matching your Firefox or set GECKODRIVER_BIN)")
+      fi ;;
+    xvfb-run) command -v xvfb-run >/dev/null 2>&1 || missing+=("xvfb-run (apt install xvfb)") ;;
+    xorg-server) command -v Xvfb >/dev/null 2>&1 || missing+=("Xvfb (apt install xvfb)") ;;
+    *) command -v "$package" >/dev/null 2>&1 || missing+=("$package") ;;
+  esac
+done
+if ((${#missing[@]})); then
+  printf 'nix-shell is not installed and these tools are missing:\n' >&2
+  printf '  %s\n' "${missing[@]}" >&2
+  exit 127
+fi
+exec bash -c "$command_text"

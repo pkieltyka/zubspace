@@ -29,18 +29,23 @@ impl Game {
     pub(in crate::game) fn apply_admitted_spectator_mode(&mut self) {
         self.spectator_mode = true;
         self.spectating_player_id = None;
+        self.spectate_auto_follow = true;
+        self.spectate_parked = false;
         self.ship.vel = Vec2::ZERO;
         self.last_input = PlayerInput::default();
-        if self.tuning.no_xradar {
+        // In a HideConcealed zone spectators never see through cloak or
+        // stealth; elsewhere X-Radar stays the arena's NoXRadar choice.
+        if self.spectator_hide_concealed || self.tuning.no_xradar {
             self.ship.xradar = false;
         }
         self.pending_weapon = 0;
         self.cancel_pending_weapon_prediction();
         self.clear_local_weapons();
         self.push_notification(
-            "Spectator: arrows pan; Ctrl next; Tab previous; Esc + 1-8 play.",
+            "Spectator: Space, click a name to follow; Ctrl/Tab cycle; arrows pan; Esc+1-8 play.",
             Color::from_rgba(120, 220, 255, 255),
         );
+        self.refresh_spectator_follow_position();
     }
 
     pub(super) fn leave_spectator_mode(&mut self) {
@@ -88,6 +93,10 @@ impl Game {
         }
 
         if movement.length_squared() > 0.0 {
+            // Panning is a deliberate free camera: stop following and stop
+            // picking players automatically until the next follow.
+            self.spectate_auto_follow = false;
+            self.spectate_parked = false;
             if self.spectating_player_id.take().is_some() {
                 self.send_network_spectate_request(INVALID_PLAYER_ID);
             }
@@ -100,12 +109,27 @@ impl Game {
             return;
         }
 
+        // A click on a player's row in the open player list follows them.
+        let clicked_player = render_input
+            .left_click_position()
+            .and_then(|position| self.player_list_player_at(position));
+        if let Some(player_id) = clicked_player {
+            self.spectate_player(player_id);
+        }
         for action in actions {
             match action.kind {
+                SemanticInputActionKind::PrimaryFireOrSpectate if clicked_player.is_some() => {}
                 SemanticInputActionKind::PrimaryFireOrSpectate => self.spectate_next_player(false),
                 SemanticInputActionKind::BombOrSpectate
                 | SemanticInputActionKind::ChatAutocompleteOrBomb => {
                     self.spectate_next_player(true)
+                }
+                SemanticInputActionKind::ToggleXradar if self.spectator_hide_concealed => {
+                    self.ship.xradar = false;
+                    self.push_notification(
+                        "X-Radar is not available to spectators in this zone.",
+                        Color::from_rgba(255, 220, 95, 255),
+                    );
                 }
                 SemanticInputActionKind::ToggleXradar => {
                     if let Some(next_xradar) =
@@ -141,6 +165,28 @@ impl Game {
     /// it never advances player physics, input, energy or network authority.
     pub(in crate::game) fn refresh_spectator_follow_position(&mut self) {
         if !self.spectator_mode {
+            return;
+        }
+        // In a HideConcealed zone spectators have no X-Radar, whatever a
+        // baseline or prize says.
+        if self.spectator_hide_concealed {
+            self.ship.xradar = false;
+        }
+        if let Some(player_id) = self.spectating_player_id {
+            let target = self.network_world.players.get(&player_id);
+            if let Some(reason) =
+                spectate_target_lost(&self.network_world, target, self.spectator_hide_concealed)
+            {
+                let name =
+                    target.map_or_else(|| "Player".to_string(), |player| player.name.clone());
+                self.spectating_player_id = None;
+                self.spectate_auto_follow = true;
+                self.ship.vel = Vec2::ZERO;
+                self.auto_spectate(Some(player_id), Some(format!("{name} {reason}")));
+                return;
+            }
+        } else if self.spectate_auto_follow {
+            self.auto_spectate(None, None);
             return;
         }
         if let Some(player_id) = self.spectating_player_id {
@@ -196,29 +242,116 @@ impl Game {
             self.spectating_player_id,
             self.ship.pos,
             backwards,
+            self.spectator_hide_concealed,
             self.viewer_frequency(),
             self.ship.xradar,
         ) else {
             self.push_notification("No spectate target.", Color::from_rgba(255, 220, 95, 255));
             return;
         };
+        self.spectate_player(player_id);
+    }
 
+    /// Follow `player_id` if a spectator may: not cloaked, stealthed or
+    /// spectating. Following turns automatic follow back on, so the camera
+    /// moves to someone else if this player hides or leaves.
+    pub(super) fn spectate_player(&mut self, player_id: u16) {
+        let Some(player) = self.network_world.players.get(&player_id) else {
+            return;
+        };
+        if !crate::spectate::spectate_target_eligible(
+            &self.network_world,
+            player,
+            self.spectator_hide_concealed,
+        ) {
+            let message = if player.ship >= SPECTATOR_SHIP {
+                format!("{} is spectating.", player.name)
+            } else if Some(player_id) == self.network_world.viewer_player_id() {
+                "You cannot spectate yourself.".to_string()
+            } else {
+                format!(
+                    "Cannot spectate {}: hidden by cloak or stealth.",
+                    player.name
+                )
+            };
+            self.push_notification(&message, Color::from_rgba(255, 220, 95, 255));
+            return;
+        }
+        self.spectate_auto_follow = true;
+        self.spectate_parked = false;
         if self.spectating_player_id == Some(player_id) {
             return;
         }
-
+        let name = player.name.clone();
         self.spectating_player_id = Some(player_id);
         self.send_network_spectate_request(player_id);
-        let name = self
-            .network_world
-            .players
-            .get(&player_id)
-            .map(|player| player.name.as_str())
-            .unwrap_or("player");
         self.push_notification(
             &format!("Spectating {name}."),
             Color::from_rgba(120, 220, 255, 255),
         );
+        self.refresh_spectator_follow_position();
+    }
+
+    /// Follow a random eligible player other than `exclude`. With nobody to
+    /// follow, park the camera at a random open spot once and keep waiting;
+    /// the next frame that finds someone eligible follows them.
+    fn auto_spectate(&mut self, exclude: Option<u16>, lost: Option<String>) {
+        let next = crate::spectate::random_spectate_target(
+            &self.network_world,
+            exclude,
+            self.spectator_hide_concealed,
+            |n| macroquad::rand::gen_range(0, n as u32) as usize,
+        );
+        let color = Color::from_rgba(120, 220, 255, 255);
+        if let Some(player_id) = next {
+            let name = self
+                .network_world
+                .players
+                .get(&player_id)
+                .map_or_else(|| "player".to_string(), |player| player.name.clone());
+            self.spectating_player_id = Some(player_id);
+            self.spectate_parked = false;
+            self.send_network_spectate_request(player_id);
+            let message = match lost {
+                Some(lost) => format!("{lost}; spectating {name}."),
+                None => format!("Spectating {name}."),
+            };
+            self.push_notification(&message, color);
+            self.refresh_spectator_follow_position();
+            return;
+        }
+        if self.spectate_parked {
+            return;
+        }
+        self.spectate_parked = true;
+        if lost.is_some() || exclude.is_some() {
+            self.send_network_spectate_request(INVALID_PLAYER_ID);
+        }
+        self.ship.pos = self.random_open_camera_position();
+        self.ship.vel = Vec2::ZERO;
+        let message = match lost {
+            Some(lost) => format!("{lost}; nobody to spectate, waiting for a player."),
+            None => "Nobody to spectate; waiting for a player.".to_string(),
+        };
+        self.push_notification(&message, color);
+    }
+
+    /// A random point on the map that is not inside a wall; the map centre if
+    /// a few tries find none.
+    fn random_open_camera_position(&self) -> Vec2 {
+        let map = self.map();
+        let size = vec2(map.width as f32, map.height as f32) * TILE_SIZE;
+        for _ in 0..64 {
+            let tile = vec2(
+                macroquad::rand::gen_range(0, map.width.max(1) as u32) as f32,
+                macroquad::rand::gen_range(0, map.height.max(1) as u32) as f32,
+            );
+            let pos = (tile + Vec2::splat(0.5)) * TILE_SIZE;
+            if !map.is_solid_world(pos) {
+                return pos;
+            }
+        }
+        size * 0.5
     }
 }
 
@@ -233,6 +366,25 @@ pub(crate) enum SpectateView {
     Hold,
     /// Target left the arena or became a spectator — drop the latch.
     Drop,
+}
+
+/// Why the followed player can no longer be followed, or `None` while they
+/// still can: they left the arena, became a spectator, or hid.
+pub(crate) fn spectate_target_lost(
+    world: &crate::NetworkWorld,
+    target: Option<&crate::network::NetworkPlayer>,
+    hide_concealed: bool,
+) -> Option<&'static str> {
+    match target {
+        None => Some("left"),
+        Some(player) if player.ship >= SPECTATOR_SHIP => Some("is spectating"),
+        Some(player)
+            if !crate::spectate::spectate_target_eligible(world, player, hide_concealed) =>
+        {
+            Some("is hidden")
+        }
+        Some(_) => None,
+    }
 }
 
 pub(crate) fn spectate_view_for_target(
@@ -602,7 +754,14 @@ mod tests {
         assert_eq!(game.ship.pos, vec2(800.0, 900.0));
         game.network_world.players.get_mut(&10).unwrap().ship = SPECTATOR_SHIP;
         game.update_remote_presentation(0.0);
-        assert_eq!(game.spectating_player_id, None);
+        assert_eq!(
+            game.spectating_player_id,
+            Some(9),
+            "a target who stops playing hands the camera to someone else"
+        );
+        // Panning is a free camera: no follow and no automatic pick.
+        game.spectating_player_id = None;
+        game.spectate_auto_follow = false;
         game.ship.pos = vec2(500.0, 600.0); // Free-pan pose.
         game.update_remote_presentation(0.016);
         assert_eq!(game.ship.pos, vec2(500.0, 600.0));
@@ -611,6 +770,80 @@ mod tests {
         game.network_world.players.get_mut(&9).unwrap().position = Some(vec2(2.0, 3.0));
         game.update_remote_presentation(0.016);
         assert_eq!(game.ship.pos, vec2(500.0, 600.0));
+    }
+
+    fn spectating_game(hide_concealed: bool) -> Game {
+        let mut game = Game::new_network_authority_test();
+        game.spectator_mode = true;
+        game.spectate_auto_follow = true;
+        game.spectator_hide_concealed = hide_concealed;
+        for (id, x) in [(9, 100.0), (10, 800.0)] {
+            let mut player = flyable_player(Some(vec2(x, 200.0)));
+            player.player_id = id;
+            player.name = format!("p{id}");
+            game.network_world.players.insert(id, player);
+        }
+        game.spectating_player_id = Some(9);
+        game
+    }
+
+    #[test]
+    fn hiding_or_leaving_hands_the_camera_to_another_player_in_hide_concealed_zones() {
+        for status in [crate::STATUS_CLOAK, crate::STATUS_STEALTH] {
+            let mut game = spectating_game(true);
+            game.network_world.players.get_mut(&9).unwrap().togglables = status;
+            game.refresh_spectator_follow_position();
+            assert_eq!(game.spectating_player_id, Some(10));
+            assert_eq!(game.ship.pos, vec2(800.0, 200.0));
+        }
+        let mut game = spectating_game(true);
+        game.network_world.players.remove(&9);
+        game.refresh_spectator_follow_position();
+        assert_eq!(game.spectating_player_id, Some(10), "a leaver is replaced");
+        // Following a hidden player directly is refused.
+        game.network_world.players.get_mut(&10).unwrap().togglables = crate::STATUS_CLOAK;
+        game.spectating_player_id = None;
+        game.spectate_player(10);
+        assert_eq!(game.spectating_player_id, None);
+    }
+
+    #[test]
+    fn other_zones_keep_following_cloaked_and_stealthed_players() {
+        let mut game = spectating_game(false);
+        game.ship.xradar = true;
+        game.network_world.players.get_mut(&9).unwrap().togglables =
+            crate::STATUS_CLOAK | crate::STATUS_STEALTH;
+        game.refresh_spectator_follow_position();
+        assert_eq!(game.spectating_player_id, Some(9));
+        assert!(game.ship.xradar, "X-Radar stays the arena's choice");
+        let mut hidden = spectating_game(true);
+        hidden.ship.xradar = true;
+        hidden.refresh_spectator_follow_position();
+        assert!(
+            !hidden.ship.xradar,
+            "HideConcealed spectators get no X-Radar"
+        );
+    }
+
+    #[test]
+    fn with_nobody_to_follow_the_camera_parks_once_then_follows_a_newcomer() {
+        let mut game = spectating_game(true);
+        for id in [9, 10] {
+            game.network_world.players.get_mut(&id).unwrap().togglables = crate::STATUS_CLOAK;
+        }
+        game.refresh_spectator_follow_position();
+        assert_eq!(game.spectating_player_id, None);
+        assert!(game.spectate_parked);
+        let parked = game.ship.pos;
+        let map = game.map();
+        assert!(!map.is_solid_world(parked), "parked in the open");
+        game.refresh_spectator_follow_position();
+        assert_eq!(game.ship.pos, parked, "parked once, not every frame");
+        game.network_world.players.get_mut(&10).unwrap().togglables = 0;
+        game.refresh_spectator_follow_position();
+        assert_eq!(game.spectating_player_id, Some(10));
+        assert!(!game.spectate_parked);
+        assert_eq!(game.ship.pos, vec2(800.0, 200.0));
     }
 
     #[test]

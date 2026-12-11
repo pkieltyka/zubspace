@@ -1,101 +1,138 @@
 use super::*;
 
+/// Which part of the player list is on screen. Space shows or hides the list
+/// without taking the flight keys, so it pages with PgUp/PgDn instead of
+/// moving a cursor with the arrows.
 #[derive(Default)]
 pub(in crate::game) struct PlayerListScroll {
+    /// First visible row.
     pub(in crate::game) offset: usize,
+    /// The row the view is anchored to; always the first visible row.
     pub(in crate::game) selected: usize,
     selected_player_id: Option<u16>,
-    direction: i8,
-    repeat_seconds: f32,
+    pending_pages: i32,
 }
 
 impl PlayerListScroll {
-    fn update(
-        &mut self,
-        direction: i8,
-        dt: f32,
-        rows: &[crate::scoreboard::ScoreboardEntry],
-        visible_rows: usize,
-    ) {
-        // Keep the same network player under the cursor when others join,
-        // leave or change their name. If that player leaves, keep a nearby row.
+    pub(in crate::game) fn queue_pages(&mut self, step: i8) {
+        self.pending_pages = (self.pending_pages + i32::from(step)).clamp(-100, 100);
+    }
+
+    fn update(&mut self, rows: &[crate::scoreboard::PlayerListLine], visible_rows: usize) {
+        // Keep the same network player at the top when others join, leave or
+        // change their name. If that player leaves, keep a nearby row.
         if let Some(index) = self
             .selected_player_id
-            .and_then(|id| rows.iter().position(|row| row.player_id == Some(id)))
+            .and_then(|id| rows.iter().position(|row| row.player_id() == Some(id)))
         {
             self.selected = index;
         }
-        self.selected = self.selected.min(rows.len().saturating_sub(1));
-        if direction == 0 {
-            self.direction = 0;
-            self.repeat_seconds = 0.0;
-        }
-        let steps = if direction == 0 {
-            0
-        } else if direction != self.direction {
-            self.direction = direction;
-            self.repeat_seconds = 0.0;
-            1
+        let page = visible_rows.max(1);
+        let pages = std::mem::take(&mut self.pending_pages);
+        let distance = pages.unsigned_abs() as usize * page;
+        self.selected = if pages >= 0 {
+            self.selected.saturating_add(distance)
         } else {
-            // Scroll in render time, independently of gameplay readiness or
-            // catch-up steps; bound stalls so returning focus cannot jump pages.
-            self.repeat_seconds += if dt.is_finite() {
-                dt.clamp(0.0, 0.1)
-            } else {
-                0.0
-            };
-            // Account for f32 accumulation at an exact repeat boundary.
-            let steps = ((self.repeat_seconds + f32::EPSILON) / 0.08) as usize;
-            self.repeat_seconds = (self.repeat_seconds - steps as f32 * 0.08).max(0.0);
-            steps
+            self.selected.saturating_sub(distance)
         };
-        self.selected = if direction > 0 {
-            self.selected
-                .saturating_add(steps)
-                .min(rows.len().saturating_sub(1))
-        } else {
-            self.selected.saturating_sub(steps)
-        };
-        self.selected_player_id = rows.get(self.selected).and_then(|row| row.player_id);
-        self.offset = self.offset.min(rows.len().saturating_sub(visible_rows));
-        if self.selected < self.offset {
-            self.offset = self.selected;
-        } else if visible_rows > 0 && self.selected >= self.offset + visible_rows {
-            self.offset = self.selected + 1 - visible_rows;
-        }
+        self.selected = self.selected.min(rows.len().saturating_sub(visible_rows));
+        self.offset = self.selected;
+        self.selected_player_id = rows.get(self.selected).and_then(|row| row.player_id());
     }
 }
 
 impl Game {
     pub(crate) fn update_player_list_input(
         &mut self,
-        render_dt: f32,
+        _render_dt: f32,
         width: f32,
         height: f32,
-        input: &mut RenderInputContext,
+        _input: &mut RenderInputContext,
     ) {
-        let visible =
-            input.is_down(KeyCode::Space) && !self.chat.active && !self.main_menu_requested;
-        if visible && !self.scoreboard_visible {
-            self.scoreboard_scroll = PlayerListScroll::default();
-            self.client_authority.discard_gameplay_actions_for_menu();
+        if !self.scoreboard_visible {
+            self.scoreboard_scroll.pending_pages = 0;
+            return;
         }
-        self.scoreboard_visible = visible;
-        if visible {
-            let direction =
-                i8::from(input.is_down(KeyCode::Down)) - i8::from(input.is_down(KeyCode::Up));
-            let rows = self.player_list_rows();
-            let (_, visible_rows) = Self::player_list_geometry(width, height, rows.len());
-            self.scoreboard_scroll
-                .update(direction, render_dt, &rows, visible_rows);
-            // Clear immediately even on a zero-step frame. Otherwise a key
-            // pressed under the list can fire after Space is released.
-            input.drain_actions();
-            input.take_gameplay_key_press();
-        } else {
-            self.scoreboard_scroll.direction = 0;
-            self.scoreboard_scroll.repeat_seconds = 0.0;
+        let rows = self.player_list_lines();
+        let (_, visible_rows) = self.player_list_geometry(width, height, &rows);
+        self.scoreboard_scroll.update(&rows, visible_rows);
+    }
+
+    /// Display-only keys: Space, PgUp/PgDn, Shift+PgUp/PgDn and the Esc
+    /// menu's T and N. Returns true when `kind` is one of them, so callers
+    /// never treat it as gameplay.
+    pub(in crate::game) fn apply_display_action(&mut self, kind: SemanticInputActionKind) -> bool {
+        match kind {
+            SemanticInputActionKind::TogglePlayerList => {
+                self.scoreboard_visible = !self.scoreboard_visible;
+                if self.scoreboard_visible {
+                    self.scoreboard_scroll = PlayerListScroll::default();
+                }
+                self.display
+                    .set_player_list_visible(self.scoreboard_visible);
+            }
+            SemanticInputActionKind::TogglePlayerListView => {
+                // As the reference game's F2, this also shows a hidden list.
+                let compact = self.display.toggle_player_list_compact();
+                if !self.scoreboard_visible {
+                    self.scoreboard_visible = true;
+                    self.scoreboard_scroll = PlayerListScroll::default();
+                    self.display.set_player_list_visible(true);
+                }
+                self.push_notification(
+                    if compact {
+                        "Player list: names and points (F2 for full)"
+                    } else {
+                        "Player list: full"
+                    },
+                    SKYBLUE,
+                );
+            }
+            SemanticInputActionKind::PlayerListScroll(step) => {
+                if self.scoreboard_visible {
+                    self.scoreboard_scroll.queue_pages(step);
+                }
+            }
+            SemanticInputActionKind::PlayerListResize(step) => {
+                if self.scoreboard_visible {
+                    let rows = self.display.resize_player_list(step);
+                    self.push_notification(&format!("Player list: {rows} rows"), SKYBLUE);
+                }
+            }
+            SemanticInputActionKind::MenuToggleTextStatus => {
+                if self.menu_visible {
+                    let text = self.display.toggle_text_status();
+                    self.push_notification(
+                        if text {
+                            "Status display: text"
+                        } else {
+                            "Status display: icons"
+                        },
+                        SKYBLUE,
+                    );
+                }
+            }
+            SemanticInputActionKind::MenuZoneNews => {
+                if self.menu_visible {
+                    self.open_zone_news();
+                }
+            }
+            SemanticInputActionKind::MenuToggleNamePosition => {
+                if self.menu_visible {
+                    let below = self.display.toggle_name_below_right();
+                    self.push_notification(
+                        if below {
+                            "Ship names: lower right"
+                        } else {
+                            "Ship names: above"
+                        },
+                        SKYBLUE,
+                    );
+                }
+            }
+            _ => return false,
         }
+        true
     }
 }
 
@@ -103,7 +140,7 @@ impl Game {
 mod tests {
     use super::*;
 
-    fn rows(count: usize) -> Vec<crate::scoreboard::ScoreboardEntry> {
+    fn rows(count: usize) -> Vec<crate::scoreboard::PlayerListLine> {
         let template = Game::new_network_authority_test()
             .player_list_rows()
             .remove(0);
@@ -112,114 +149,126 @@ mod tests {
                 let mut row = template.clone();
                 row.player_id = Some(id as u16);
                 row.name = format!("Player{id}");
-                row
+                crate::scoreboard::PlayerListLine::Player(row)
             })
             .collect()
     }
 
     #[test]
-    fn scroll_repeats_in_render_time_clamps_and_reverses_immediately() {
+    fn paging_moves_one_screen_and_stops_at_both_ends() {
         let mut scroll = PlayerListScroll::default();
-        let rows = rows(30);
-        scroll.update(1, 0.0, &rows, 20);
-        assert_eq!((scroll.selected, scroll.offset), (1, 0));
-        for _ in 0..8 {
-            scroll.update(1, 0.01, &rows, 20);
-        }
-        assert_eq!((scroll.selected, scroll.offset), (2, 0));
-        for _ in 0..100 {
-            scroll.update(1, 0.08, &rows, 20);
-        }
-        assert_eq!((scroll.selected, scroll.offset), (29, 10));
-        scroll.update(-1, 0.0, &rows, 20);
-        assert_eq!((scroll.selected, scroll.offset), (28, 10));
-        scroll.update(0, 1.0, &rows[..3], 20);
-        assert_eq!((scroll.selected, scroll.offset), (2, 0));
-        scroll.update(-1, f32::NAN, &rows[..3], 20);
-        assert_eq!((scroll.selected, scroll.offset), (1, 0));
+        let rows = rows(45);
+        scroll.update(&rows, 20);
+        assert_eq!(scroll.offset, 0);
+        scroll.queue_pages(1);
+        scroll.update(&rows, 20);
+        assert_eq!(scroll.offset, 20);
+        scroll.queue_pages(1);
+        scroll.update(&rows, 20);
+        assert_eq!(scroll.offset, 25, "the last page stays full");
+        scroll.queue_pages(-1);
+        scroll.queue_pages(-1);
+        scroll.update(&rows, 20);
+        assert_eq!(scroll.offset, 0);
+        scroll.update(&rows[..3], 20);
+        assert_eq!(scroll.offset, 0);
+        scroll.update(&[], 0);
+        assert_eq!((scroll.offset, scroll.selected_player_id), (0, None));
     }
 
     #[test]
-    fn cursor_follows_identity_and_stays_visible_across_roster_and_viewport_changes() {
+    fn top_row_follows_identity_across_roster_changes() {
         let mut rows = rows(40);
         let mut scroll = PlayerListScroll::default();
-        for _ in 0..25 {
-            scroll.update(1, 0.08, &rows, 20);
-        }
-        assert_eq!((scroll.selected, scroll.offset), (25, 6));
-        let mut newcomer = rows[0].clone();
+        scroll.queue_pages(1);
+        scroll.update(&rows, 10);
+        assert_eq!(scroll.offset, 10);
+        let mut newcomer = rows[0].entry().unwrap().clone();
         newcomer.player_id = Some(1000);
         newcomer.name = "Newcomer".into();
-        rows.insert(0, newcomer);
-        scroll.update(0, 0.0, &rows, 20);
-        assert_eq!(scroll.selected, 26);
-        assert_eq!(scroll.selected_player_id, Some(25));
-        scroll.update(0, 0.0, &rows, 5);
-        assert_eq!(scroll.offset, 22);
-        rows.retain(|row| row.player_id != Some(25));
-        scroll.update(0, 0.0, &rows, 5);
-        assert_eq!(scroll.selected_player_id, Some(26));
-        for _ in 0..100 {
-            scroll.update(-1, 0.08, &rows, 5);
-        }
-        assert_eq!((scroll.selected, scroll.offset), (0, 0));
-        scroll.update(0, 0.0, &[], 0);
-        assert_eq!(
-            (scroll.selected, scroll.offset, scroll.selected_player_id),
-            (0, 0, None)
-        );
+        rows.insert(0, crate::scoreboard::PlayerListLine::Player(newcomer));
+        scroll.update(&rows, 10);
+        assert_eq!(scroll.offset, 11);
+        assert_eq!(scroll.selected_player_id, Some(10));
     }
 
     #[test]
-    fn list_layer_publishes_neutral_flight_input_without_firing_or_turning() {
+    fn space_toggles_the_list_without_taking_flight_or_weapon_keys() {
         let mut game = Game::new_network_authority_test();
-        game.ship.vel = Vec2::ZERO;
-        let before = (game.ship.pos, game.ship.orientation, game.ship.energy);
-        let mut input = RenderInputContext::from_keys(
-            [
-                KeyCode::Space,
-                KeyCode::Up,
-                KeyCode::Left,
-                KeyCode::LeftControl,
-            ],
-            [
-                KeyCode::Space,
-                KeyCode::Up,
-                KeyCode::Left,
-                KeyCode::LeftControl,
-            ],
-        );
-        game.update_player_list_input(0.016, 1280.0, 720.0, &mut input);
-        game.update_ship(GAMEPLAY_STEP_SECONDS, &mut input, &[], true, true);
-        assert_eq!(game.last_input.bits(), 0);
-        assert_eq!(game.ship.pos, before.0);
-        assert_eq!(game.ship.orientation, before.1);
-        assert_eq!(game.ship.energy, before.2);
-        assert!(game.bullets.is_empty());
-        assert_eq!(game.pending_weapon, 0);
-    }
-
-    #[test]
-    fn held_space_owns_inputs_and_release_restores_gameplay_without_replaying_edges() {
-        let mut game = Game::new_network_authority_test();
-        let mut input = RenderInputContext::from_keys(
-            [KeyCode::Space, KeyCode::Up, KeyCode::LeftControl],
-            [KeyCode::Space, KeyCode::Up, KeyCode::LeftControl],
-        );
-        game.update_player_list_input(0.016, 1280.0, 720.0, &mut input);
+        game.scoreboard_visible = false;
+        assert!(game.apply_display_action(SemanticInputActionKind::TogglePlayerList));
         assert!(game.scoreboard_visible);
-        assert!(input.drain_actions().is_empty());
-        assert!(!input.take_gameplay_key_press());
-        input.merge_keys([], []);
-        game.update_player_list_input(0.016, 1280.0, 720.0, &mut input);
-        assert!(!game.scoreboard_visible);
-        assert!(input.drain_actions().is_empty());
-        game.chat.begin_input();
-        input.merge_keys([KeyCode::Space], [KeyCode::Space]);
+        assert!(game.display.player_list_visible);
+        let mut input = RenderInputContext::from_keys(
+            [KeyCode::Up, KeyCode::LeftControl],
+            [KeyCode::Up, KeyCode::LeftControl],
+        );
         game.update_player_list_input(0.016, 1280.0, 720.0, &mut input);
         assert!(
-            !game.scoreboard_visible,
-            "typing a chat space cannot open the list"
+            !input.drain_actions().is_empty(),
+            "the open list leaves gameplay edges for the ship"
         );
+        assert!(game.apply_display_action(SemanticInputActionKind::TogglePlayerList));
+        assert!(!game.scoreboard_visible);
+        assert!(!game.apply_display_action(SemanticInputActionKind::PrimaryFireOrSpectate));
+    }
+
+    #[test]
+    fn f2_switches_to_names_and_points_and_shows_a_hidden_list() {
+        let mut game = Game::new_network_authority_test();
+        game.scoreboard_visible = false;
+        game.display.player_list_compact = false;
+        let rows = game.player_list_lines();
+        let (full, _) = game.player_list_geometry(1280.0, 720.0, &rows);
+        assert_eq!(full.w, 452.0);
+
+        assert!(game.apply_display_action(SemanticInputActionKind::TogglePlayerListView));
+        assert!(game.display.player_list_compact);
+        assert!(game.scoreboard_visible, "F2 opens a hidden list");
+        assert!(game.display.player_list_visible);
+        assert!(matches!(
+            game.player_list_view(&rows),
+            crate::game::render::PlayerListView::Points { .. }
+        ));
+        let (narrow, visible) = game.player_list_geometry(1280.0, 720.0, &rows);
+        assert_eq!(narrow.w, 172.0);
+        assert_eq!(visible, rows.len().min(game.display.player_list_rows));
+
+        // A second press returns to the full table and keeps the list open.
+        assert!(game.apply_display_action(SemanticInputActionKind::TogglePlayerListView));
+        assert!(!game.display.player_list_compact);
+        assert!(game.scoreboard_visible);
+        assert_eq!(
+            game.player_list_view(&rows),
+            crate::game::render::PlayerListView::Full
+        );
+    }
+
+    #[test]
+    fn resize_and_menu_toggles_only_act_where_they_belong() {
+        let mut game = Game::new_network_authority_test();
+        game.scoreboard_visible = false;
+        let rows = game.display.player_list_rows;
+        assert!(game.apply_display_action(SemanticInputActionKind::PlayerListResize(1)));
+        assert_eq!(
+            game.display.player_list_rows, rows,
+            "hidden list keeps its size"
+        );
+        game.scoreboard_visible = true;
+        game.apply_display_action(SemanticInputActionKind::PlayerListResize(1));
+        assert_eq!(game.display.player_list_rows, rows + 1);
+
+        game.menu_visible = false;
+        let text = game.display.text_status;
+        game.apply_display_action(SemanticInputActionKind::MenuToggleTextStatus);
+        assert_eq!(
+            game.display.text_status, text,
+            "T outside the menu does nothing"
+        );
+        game.menu_visible = true;
+        game.apply_display_action(SemanticInputActionKind::MenuToggleTextStatus);
+        game.apply_display_action(SemanticInputActionKind::MenuToggleNamePosition);
+        assert_eq!(game.display.text_status, !text);
+        assert!(game.display.name_below_right);
     }
 }

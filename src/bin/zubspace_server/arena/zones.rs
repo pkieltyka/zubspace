@@ -16,6 +16,15 @@ pub(crate) fn select_arena_zone_for_login_in_state(
     if state.config.default_zone == zone_id {
         return Ok(());
     }
+    // Another instance hosts this zone; the menu links there instead.
+    if state.config.is_remote_zone(zone_id) {
+        return Err("ZUBSPACE_ARENA_REMOTE");
+    }
+    // With switching disabled an instance plays only its configured zone, so
+    // a ?zone= link cannot repurpose an empty server.
+    if !state.config.allow_zone_switching {
+        return Err("ZUBSPACE_ARENA_LOCKED");
+    }
     if state.clients.values().any(|client| client.joined) {
         return Err("ZUBSPACE_ARENA_BUSY");
     }

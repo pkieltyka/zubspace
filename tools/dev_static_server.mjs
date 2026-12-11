@@ -22,6 +22,7 @@ function mimeType(filename) {
   if (filename.endsWith(".png")) return "image/png";
   if (filename.endsWith(".jpg") || filename.endsWith(".jpeg")) return "image/jpeg";
   if (filename.endsWith(".gif")) return "image/gif";
+  if (filename.endsWith(".svg")) return "image/svg+xml";
   if (filename.endsWith(".bmp") || filename.endsWith(".bm2")) return "image/bmp";
   if (filename.endsWith(".wav") || filename.endsWith(".wa2")) return "audio/wav";
   if (filename.endsWith(".txt")) return "text/plain; charset=utf-8";

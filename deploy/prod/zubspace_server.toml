@@ -93,3 +93,13 @@ signaling_require_https = true
 signaling_trust_proxy_headers = true
 signaling_offer_rate_per_minute = 600
 signaling_max_offer_bytes = 131072
+
+# Zones hosted by other Zubspace instances. The main menu shows each as a
+# link marked ↗ that opens that instance. server_url lets the menu show the zone's
+# live player count. See docs/deployment.md, "Zones on other instances".
+# Local development links its own instances in config/ instead.
+[[remote_zone]]
+id = "17th-parallel"
+display_name = "17th Parallel"
+url = "https://17th.halo43.com/"
+server_url = "https://17th.halo43.com"

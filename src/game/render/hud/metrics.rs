@@ -203,11 +203,58 @@ impl Game {
         let remote_players = remote_players_metrics_json(self, viewer_frequency);
         let scoreboard_player_ids = scoreboard_player_ids_metrics_json(self);
         let scoreboard_player_stats = scoreboard_player_stats_metrics_json(self);
-        let scoreboard_rows = self.player_list_rows();
+        let scoreboard_rows = self.player_list_lines();
         let (scoreboard_bounds, scoreboard_visible_rows) =
-            Self::player_list_geometry(screen_width, screen_height, scoreboard_rows.len());
+            self.player_list_geometry(screen_width, screen_height, &scoreboard_rows);
+        // Turf flags as the client presents them: id, owner frequency
+        // (65535 for none) and world position.
+        let mut turf: Vec<_> = self
+            .network_world
+            .flags
+            .values()
+            .filter(|flag| flag.turf)
+            .collect();
+        turf.sort_by_key(|flag| flag.flag_id);
+        let turf_flags = format!(
+            "[{}]",
+            turf.iter()
+                .map(|flag| format!(
+                    "{{\"id\":{},\"owner\":{},\"x\":{},\"y\":{}}}",
+                    flag.flag_id, flag.owner, flag.position.x as i32, flag.position.y as i32
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        // Balls as presented (id, world position, carried, owner id or -1)
+        // and the team goal counts, for soccer browser tests.
+        let mut balls: Vec<_> = self.network_world.powerballs.values().collect();
+        balls.sort_by_key(|ball| ball.ball_id);
+        let powerballs = format!(
+            "[{}]",
+            balls
+                .iter()
+                .map(|ball| format!(
+                    "{{\"id\":{},\"x\":{},\"y\":{},\"carried\":{},\"owner\":{}}}",
+                    ball.ball_id,
+                    ball.position.x as i32,
+                    ball.position.y as i32,
+                    ball.carried,
+                    ball.owner_id.map_or(-1, i32::from)
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let soccer_scores = format!(
+            "{{{}}}",
+            self.network_world
+                .soccer_scores
+                .iter()
+                .map(|(team, score)| format!("\"{team}\":{score}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
         let scoreboard_view = format!(
-            "{{\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"visibleRows\":{},\"selectedRow\":{},\"selectedPlayerId\":{}}}",
+            "{{\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"visibleRows\":{},\"selectedRow\":{},\"selectedPlayerId\":{},\"compact\":{}}}",
             scoreboard_bounds.x,
             scoreboard_bounds.y,
             scoreboard_bounds.w,
@@ -217,8 +264,9 @@ impl Game {
             json_metric_u16(
                 scoreboard_rows
                     .get(self.scoreboard_scroll.selected)
-                    .and_then(|r| r.player_id)
+                    .and_then(|r| r.player_id())
             ),
+            self.display.player_list_compact,
         );
         let radar_player_ids =
             radar_player_ids_metrics_json(self, viewer_frequency, screen_width, screen_height);
@@ -1308,7 +1356,7 @@ impl Game {
         );
 
         let payload = format!(
-            "{{\"localRenderPrediction\":{local_render_prediction},\"mapChecksum\":{},\"arenaSettingsChecksum\":{},\"screenWidth\":{:.0},\"screenHeight\":{:.0},\"energyInside\":{},\"energyCenterDelta\":{:.2},\"energyDigitsInside\":{},\"energyDigitsRightAligned\":{},\"hudTextInside\":{},\"hudRadarOverlap\":{},\"radarX\":{:.2},\"radarY\":{:.2},\"radarBottomRight\":{},\"radarLabelInside\":{},\"radarPlayerIds\":{},\"rightStatusPanelInside\":{},\"rightStatusPanelClearOfRadar\":{},\"leftItemPanelInside\":{},\"hudLineCount\":{},\"hudTextScale\":{:.2},\"shipLabelInside\":{},\"shipLabelScale\":{:.2},\"shipLabelWidth\":{:.2},\"notificationMessages\":{notification_messages},\"notificationCount\":{},\"notificationInside\":{},\"notificationScale\":{:.2},\"notificationWidth\":{:.2},\"textPositiveScale\":{},\"selfPlayerId\":{},\"playerShip\":{player_ship},\"selfRosterShip\":{self_roster_ship},\"browserNetworkOwned\":{},\"chatActive\":{},\"scoreboardVisible\":{},\"scoreboardScrollRow\":{},\"scoreboardMaxScrollRow\":{},\"scoreboardPlayerIds\":{},\"scoreboardPlayers\":{scoreboard_player_stats},\"scoreboardView\":{scoreboard_view},\"playerFrequency\":{},\"playerLifeSeq\":{},\"selfWins\":{},\"selfLosses\":{},\"clientInputSeq\":{},\"latestServerTick\":{},\"latestSnapshotId\":{},\"authoritativeSnapshotId\":{},\"authoritativeSnapshotActors\":{},\"authoritativeSnapshotActorTrace\":{},\"authoritativeSnapshotActorStream\":{},\"remoteActorPresentation\":{},\"latestSnapshotServerTick\":{},\"latestSnapshotBaseId\":{},\"lastAckedSnapshotId\":{},\"lastAckedSnapshotServerTick\":{},\"selfCorrectionCount\":{},\"lastSelfCorrectionReason\":{},\"remoteSnapCount\":{},\"positionsSent\":{},\"positionsSentPerSecond\":{:.2},\"packetsSent\":{},\"packetsReceived\":{},\"gameplayStepReady\":{},\"remoteListingNearFrames\":{},\"remoteListingMidFrames\":{},\"remoteListingAbsentFrames\":{},\"remoteLastListingTier\":{},\"lastRemoteSnapReason\":{},\"remoteExtrapolatedFrames\":{},\"remoteFrequency\":{},\"lastNetworkDamageSeq\":{},\"lastNetworkDamageServerSeq\":{},\"lastNetworkDamageServerTick\":{},\"lastNetworkDamageVictimLifeSeq\":{},\"lastNetworkDamageShooterLifeSeq\":{},\"lastNetworkDamagePlayerId\":{},\"lastNetworkDamageAttackerId\":{},\"lastNetworkDamageEnergyBefore\":{},\"lastNetworkDamageEnergy\":{},\"lastNetworkDamageAmount\":{},\"lastNetworkDamageWeapon\":{},\"lastNetworkDamageForSelf\":{},\"lastSelfDamageSeq\":{},\"lastSelfDamageServerSeq\":{},\"lastSelfDamageServerTick\":{},\"lastSelfDamageVictimLifeSeq\":{},\"lastSelfDamageShooterLifeSeq\":{},\"lastSelfDamageAttackerId\":{},\"lastSelfDamageEnergyBefore\":{},\"lastSelfDamageEnergy\":{},\"lastSelfDamageAmount\":{},\"lastSelfDamageWeapon\":{},\"inSafeZone\":{},\"bombCooldown\":{},\"pendingWeapon\":{},\"playerEnergy\":{},\"playerPredictedEnergy\":{},\"localShipLabelEnergy\":{},\"visibleEnergyDigits\":{},\"playerMaxEnergy\":{},\"serverPlayerEnergy\":{},\"playerAlive\":{},\"serverPlayerAlive\":{},\"playerRespawnTimer\":{},\"playerRespawnSeq\":{},\"playerX\":{},\"playerY\":{},\"playerVelocityX\":{},\"playerVelocityY\":{},\"playerOrientation\":{},\"playerProtocolDirection\":{},\"remoteVisiblePlayers\":{},\"remoteDisplayX\":{},\"remoteDisplayY\":{},\"remotePositionX\":{},\"remotePositionY\":{},\"remoteDisplayOrientation\":{},\"remoteEnergy\":{},\"remotePlayers\":{},\"localBotCount\":{},\"remoteProjectileCount\":{},\"remoteBombCount\":{},\"remoteBulletCount\":{},\"remoteMineCount\":{},\"pendingRemoteWeaponPresentations\":{},\"pendingRemoteWeaponPresentationDrops\":{},\"remoteProjectileSources\":{},\"remoteProjectileSourcesOverflow\":{},\"presentedRemoteProjectileSources\":{},\"presentedRemoteProjectileSourcesOverflow\":{},\"remoteDecoyCount\":{},\"remoteDecoys\":{},\"remoteDecoysOverflow\":{},\"remoteProjectileSpawns\":{},\"remoteBombSpawns\":{},\"remoteBulletSpawns\":{},\"remoteMineSpawns\":{},\"remoteRepelSpawns\":{},\"localBombCount\":{},\"semanticInputCounts\":{},\"playerRockets\":{},\"playerRocketTimer\":{},\"lastSelfServerRocketLifeSeq\":{},\"lastSelfServerRocketActivationSequence\":{},\"lastSelfServerRocketUntilTick\":{},\"pendingRocketActivationSequence\":{},\"dynamicLvzChatSoundSources\":{},\"dynamicLvzChatSoundsLoaded\":{},\"localGameplayState\":{},\"combatKillNotificationCount\":{},\"lastCombatKillNotification\":{},\"remoteShipExplosionCount\":{},\"remoteShipExplosionWitnesses\":{remote_ship_explosion_witnesses},\"lastRemoteShipExplosionX\":{},\"lastRemoteShipExplosionY\":{},\"afterburnerSoundPlayCount\":{},\"snapshotReceiptTiers\":{},\"combatViewTimeline\":{}}}",
+            "{{\"localRenderPrediction\":{local_render_prediction},\"mapChecksum\":{},\"arenaSettingsChecksum\":{},\"screenWidth\":{:.0},\"screenHeight\":{:.0},\"energyInside\":{},\"energyCenterDelta\":{:.2},\"energyDigitsInside\":{},\"energyDigitsRightAligned\":{},\"hudTextInside\":{},\"hudRadarOverlap\":{},\"radarX\":{:.2},\"radarY\":{:.2},\"radarBottomRight\":{},\"radarLabelInside\":{},\"radarPlayerIds\":{},\"rightStatusPanelInside\":{},\"rightStatusPanelClearOfRadar\":{},\"leftItemPanelInside\":{},\"hudLineCount\":{},\"hudTextScale\":{:.2},\"shipLabelInside\":{},\"shipLabelScale\":{:.2},\"shipLabelWidth\":{:.2},\"notificationMessages\":{notification_messages},\"notificationCount\":{},\"notificationInside\":{},\"notificationScale\":{:.2},\"notificationWidth\":{:.2},\"textPositiveScale\":{},\"selfPlayerId\":{},\"playerShip\":{player_ship},\"selfRosterShip\":{self_roster_ship},\"browserNetworkOwned\":{},\"chatActive\":{},\"scoreboardVisible\":{},\"scoreboardScrollRow\":{},\"scoreboardMaxScrollRow\":{},\"scoreboardPlayerIds\":{},\"scoreboardPlayers\":{scoreboard_player_stats},\"scoreboardView\":{scoreboard_view},\"turfFlags\":{turf_flags},\"powerballs\":{powerballs},\"soccerScores\":{soccer_scores},\"playerFrequency\":{},\"playerLifeSeq\":{},\"selfWins\":{},\"selfLosses\":{},\"clientInputSeq\":{},\"latestServerTick\":{},\"latestSnapshotId\":{},\"authoritativeSnapshotId\":{},\"authoritativeSnapshotActors\":{},\"authoritativeSnapshotActorTrace\":{},\"authoritativeSnapshotActorStream\":{},\"remoteActorPresentation\":{},\"latestSnapshotServerTick\":{},\"latestSnapshotBaseId\":{},\"lastAckedSnapshotId\":{},\"lastAckedSnapshotServerTick\":{},\"selfCorrectionCount\":{},\"lastSelfCorrectionReason\":{},\"remoteSnapCount\":{},\"positionsSent\":{},\"positionsSentPerSecond\":{:.2},\"packetsSent\":{},\"packetsReceived\":{},\"gameplayStepReady\":{},\"remoteListingNearFrames\":{},\"remoteListingMidFrames\":{},\"remoteListingAbsentFrames\":{},\"remoteLastListingTier\":{},\"lastRemoteSnapReason\":{},\"remoteExtrapolatedFrames\":{},\"remoteFrequency\":{},\"lastNetworkDamageSeq\":{},\"lastNetworkDamageServerSeq\":{},\"lastNetworkDamageServerTick\":{},\"lastNetworkDamageVictimLifeSeq\":{},\"lastNetworkDamageShooterLifeSeq\":{},\"lastNetworkDamagePlayerId\":{},\"lastNetworkDamageAttackerId\":{},\"lastNetworkDamageEnergyBefore\":{},\"lastNetworkDamageEnergy\":{},\"lastNetworkDamageAmount\":{},\"lastNetworkDamageWeapon\":{},\"lastNetworkDamageForSelf\":{},\"lastSelfDamageSeq\":{},\"lastSelfDamageServerSeq\":{},\"lastSelfDamageServerTick\":{},\"lastSelfDamageVictimLifeSeq\":{},\"lastSelfDamageShooterLifeSeq\":{},\"lastSelfDamageAttackerId\":{},\"lastSelfDamageEnergyBefore\":{},\"lastSelfDamageEnergy\":{},\"lastSelfDamageAmount\":{},\"lastSelfDamageWeapon\":{},\"inSafeZone\":{},\"bombCooldown\":{},\"pendingWeapon\":{},\"playerEnergy\":{},\"playerPredictedEnergy\":{},\"localShipLabelEnergy\":{},\"visibleEnergyDigits\":{},\"playerMaxEnergy\":{},\"serverPlayerEnergy\":{},\"playerAlive\":{},\"serverPlayerAlive\":{},\"playerRespawnTimer\":{},\"playerRespawnSeq\":{},\"playerX\":{},\"playerY\":{},\"playerVelocityX\":{},\"playerVelocityY\":{},\"playerOrientation\":{},\"playerProtocolDirection\":{},\"remoteVisiblePlayers\":{},\"remoteDisplayX\":{},\"remoteDisplayY\":{},\"remotePositionX\":{},\"remotePositionY\":{},\"remoteDisplayOrientation\":{},\"remoteEnergy\":{},\"remotePlayers\":{},\"localBotCount\":{},\"remoteProjectileCount\":{},\"remoteBombCount\":{},\"remoteBulletCount\":{},\"remoteMineCount\":{},\"pendingRemoteWeaponPresentations\":{},\"pendingRemoteWeaponPresentationDrops\":{},\"remoteProjectileSources\":{},\"remoteProjectileSourcesOverflow\":{},\"presentedRemoteProjectileSources\":{},\"presentedRemoteProjectileSourcesOverflow\":{},\"remoteDecoyCount\":{},\"remoteDecoys\":{},\"remoteDecoysOverflow\":{},\"remoteProjectileSpawns\":{},\"remoteBombSpawns\":{},\"remoteBulletSpawns\":{},\"remoteMineSpawns\":{},\"remoteRepelSpawns\":{},\"localBombCount\":{},\"semanticInputCounts\":{},\"playerRockets\":{},\"playerRocketTimer\":{},\"lastSelfServerRocketLifeSeq\":{},\"lastSelfServerRocketActivationSequence\":{},\"lastSelfServerRocketUntilTick\":{},\"pendingRocketActivationSequence\":{},\"dynamicLvzChatSoundSources\":{},\"dynamicLvzChatSoundsLoaded\":{},\"localGameplayState\":{},\"combatKillNotificationCount\":{},\"lastCombatKillNotification\":{},\"remoteShipExplosionCount\":{},\"remoteShipExplosionWitnesses\":{remote_ship_explosion_witnesses},\"lastRemoteShipExplosionX\":{},\"lastRemoteShipExplosionY\":{},\"afterburnerSoundPlayCount\":{},\"snapshotReceiptTiers\":{},\"combatViewTimeline\":{}}}",
             map_checksum,
             arena_settings_checksum,
             screen_width,

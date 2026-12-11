@@ -318,7 +318,12 @@ JavaScript tests.
 4. The client checks the CRC32 and SHA-256 before it uses a file. Once the map
    is resolved, sent or held, the server sends the `0x18` security challenge.
 
-`0x0d` (news request) is answered with Continuum `0x10` carrying `news.txt`.
+`0x0d` (news request) is answered with Continuum `0x10` carrying the zone's
+news: `news.txt` from its bundle, or from the server's `news_dir` (its
+`<zone id>.txt`, or the one file it names). The browser sends it once per arena join, after the map is ready,
+and shows the text in its news panel. The server answers one connection at
+most once every five seconds and drops a request that would overflow the
+reliable queue.
 
 ### Lifecycle and authority transactions
 

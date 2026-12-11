@@ -704,8 +704,8 @@ impl CanonicalPositionReplay {
                 crate::continuum_position::canonical_discrete_heading_components(
                     witness.state.orientation,
                 );
-            witness.state.velocity_x -= heading_x * recoil_speed.max(0.0);
-            witness.state.velocity_y -= heading_y * recoil_speed.max(0.0);
+            witness.state.velocity_x -= heading_x * recoil_speed;
+            witness.state.velocity_y -= heading_y * recoil_speed;
             witness.wire_velocity_x =
                 crate::continuum_position::protocol_velocity_component(witness.state.velocity_x);
             witness.wire_velocity_y =
@@ -1317,8 +1317,8 @@ fn replay_gap_from_witness(
                     crate::continuum_position::canonical_discrete_heading_components(
                         state.orientation,
                     );
-                state.velocity_x -= heading_x * recoil_speed.max(0.0);
-                state.velocity_y -= heading_y * recoil_speed.max(0.0);
+                state.velocity_x -= heading_x * recoil_speed;
+                state.velocity_y -= heading_y * recoil_speed;
             }
             if !entered_wormhole_this_step
                 && let Some(application) = repel_application
@@ -2276,8 +2276,8 @@ fn observe_simulation_inner_with_tail_recoil(
                     crate::continuum_position::canonical_discrete_heading_components(
                         integration.state.orientation,
                     );
-                integration.state.velocity_x -= heading_x * recoil_speed.max(0.0);
-                integration.state.velocity_y -= heading_y * recoil_speed.max(0.0);
+                integration.state.velocity_x -= heading_x * recoil_speed;
+                integration.state.velocity_y -= heading_y * recoil_speed;
             }
             let SimIntegration {
                 state: stepped,
@@ -3375,6 +3375,7 @@ mod tests {
         ZoneMap {
             zone_id: "dynamic-door-test".into(),
             display_name: "Dynamic Door Test".into(),
+            listed: false,
             filename: "dynamic-door-test.lvl".into(),
             news_filename: "".into(),
             news_bytes: (&[][..]).into(),
@@ -3394,6 +3395,10 @@ mod tests {
             .expect("chaos settings")
             .into(),
             brick_span: 10,
+            maxed_loadout_bouncing: true,
+            buy_rules: None,
+            damage_loss: None,
+            team_rules: Default::default(),
             resource_usage: Default::default(),
         }
     }

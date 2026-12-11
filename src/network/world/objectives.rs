@@ -140,6 +140,15 @@ impl NetworkWorld {
                     && existing.killer_pickup_unlock_tick == update.killer_pickup_unlock_tick
             })
             .map_or(0.0, |existing| existing.age_since_update);
+        let mut motion =
+            PowerballMotion::from_wire(update.x, update.y, update.velocity_x, update.velocity_y);
+        if let Some(existing) = self.powerballs.get(&ball_id)
+            && !existing.carried
+            && !carried
+            && existing.owner_id == update.owner_id
+        {
+            motion = motion.continue_throw(&existing.motion);
+        }
         self.powerballs.insert(
             ball_id,
             NetworkPowerball {
@@ -157,12 +166,16 @@ impl NetworkWorld {
                 killer_pickup_unlock_tick: update.killer_pickup_unlock_tick,
                 authoritative_unlock_provenance: true,
                 age_since_update,
+                motion,
             },
         );
     }
 
+    /// `0x0b` announces a goal and the reward it paid (`team_points`), not
+    /// the team's goal count, so it never touches `soccer_scores`; the
+    /// versioned `0x69` score update that accompanies every goal does.
     pub(super) fn apply_soccer_goal_event(&mut self, goal: &SoccerGoal) {
-        self.soccer_scores.insert(goal.frequency, goal.team_points);
+        let _ = goal;
     }
 
     pub(super) fn apply_ufo_toggled_event(&mut self, packet: &ToggleUfoPacket) {
@@ -207,9 +220,29 @@ impl NetworkWorld {
         }
     }
 
+    /// Straight-line motion with no walls and no slowdown, for callers
+    /// without a map.
     pub(crate) fn update_powerballs(&mut self, dt: f32) {
+        self.update_powerballs_on_map(dt, |_| 0, |_, _, _| false);
+    }
+
+    /// `friction_delta` maps a thrower's ship to its `SoccerBallFriction`;
+    /// `tile_is_solid` takes the thrower's team (none for an unowned ball).
+    pub(crate) fn update_powerballs_on_map(
+        &mut self,
+        dt: f32,
+        friction_delta: impl Fn(u8) -> i16,
+        mut tile_is_solid: impl FnMut(Option<u16>, u16, u16) -> bool,
+    ) {
         for powerball in self.powerballs.values_mut() {
-            powerball.update(dt);
+            let thrower = powerball
+                .owner_id
+                .and_then(|owner| self.players.get(&owner));
+            let frequency = thrower.map(|player| player.frequency);
+            let ship = thrower.map_or(0, |player| if player.ship < 8 { player.ship } else { 0 });
+            powerball.update(dt, || friction_delta(ship), &mut |x, y| {
+                tile_is_solid(frequency, x, y)
+            });
         }
     }
 

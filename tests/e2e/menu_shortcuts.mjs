@@ -143,45 +143,45 @@ async function main() {
     if (originalShip !== 7) await selectShip(originalShip + 1);
 
     // Review the actual expanded bitmap-font columns at desktop and wrapped widths.
-    // The owner's held-Space binding owns a separate input layer.
+    // Space toggles the list: one press opens it and the next closes it.
     for (const width of [1280, 640, 320]) {
       await alpha.setViewport(width, 720);
-      await alpha.keyDown("Space");
+      await alpha.press("Space", 60);
       await waitUntil("player list is visible", async () => (await alpha.pageState()).uiMetrics.scoreboardVisible, 3000);
       screenshots[`player-list-${width}`] = await alpha.screenshot();
-      await alpha.keyUp("Space");
+      await alpha.press("Space", 60);
       await waitUntil("player list is hidden", async () => !(await alpha.pageState()).uiMetrics.scoreboardVisible, 3000);
     }
     await alpha.setViewport(1280, 720);
     await alpha.press("F2", 60);
     if ((await alpha.pageState()).uiMetrics.scoreboardVisible) throw new Error("retired F2 binding opened the list");
+    // The open list stays up while flying and firing: a genuine primary-fire
+    // press under it reaches the game, and the list stays visible.
     const listBefore = (await alpha.metricsState()).uiMetrics;
-    await alpha.keyDown("Space");
-    try {
-      await waitUntil("held-list flight evidence begins in its active layer", async () =>
-        (await alpha.metricsState()).uiMetrics.scoreboardVisible === true, 3000);
-      flightEvidence.list = { before: await captureMenuFlight(alpha) };
-      for (const key of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Control", "q", "1"]) await alpha.press(key, 250);
-      const held = (await alpha.metricsState()).uiMetrics;
-      if (!held.scoreboardVisible || JSON.stringify(held.semanticInputCounts) !== JSON.stringify(listBefore.semanticInputCounts)) throw new Error("held player list leaked gameplay actions");
-      flightEvidence.list.after = await captureMenuFlight(alpha, flightEvidence.list.before.frame.renderOrdinal);
-      flightEvidence.list.verdict = assertMenuFlightIsolation(flightEvidence.list.before, flightEvidence.list.after, "list");
-    } finally { await alpha.keyUp("Space"); }
-    await waitUntil("Space release restores game layer", async () => !(await alpha.metricsState()).uiMetrics.scoreboardVisible, 3000);
-
-    // A real tab switch must release the held key even without a physical
-    // key-up reaching the game tab. The browser bridge is the release witness.
-    await alpha.keyDown("Space");
-    await waitUntil("list opens before focus loss", async () => (await alpha.metricsState()).uiMetrics.scoreboardVisible, 3000);
-    const releasesBefore = (await alpha.keyState()).gameKeyBridge.forcedReleaseKeys;
-    await alpha.cycleFocus(300);
-    await waitUntil("focus loss releases held list", async () => {
-      const state = await alpha.keyState();
-      return !state.uiMetrics.scoreboardVisible
-        && state.gameKeyBridge.forcedReleaseKeys > releasesBefore
-        && !state.gameKeyBridge.trackedCodes.includes("Space");
+    await alpha.press("Space", 60);
+    await waitUntil("Space opens the player list", async () =>
+      (await alpha.metricsState()).uiMetrics.scoreboardVisible === true, 3000);
+    await alpha.press("Control", 120);
+    await waitUntil("primary fire under the open list reaches the game", async () => {
+      const state = (await alpha.metricsState()).uiMetrics;
+      return state.scoreboardVisible && state.semanticInputCounts.primary > listBefore.semanticInputCounts.primary;
     }, 3000);
-    await alpha.keyUp("Space");
+    flightEvidence.list = { staysOpenWhileFiring: true };
+
+    // A real tab switch releases held keys in the browser bridge, but the
+    // toggled list is a choice, not a held key, so it stays open.
+    const releasesBefore = (await alpha.keyState()).gameKeyBridge.forcedReleaseKeys;
+    await alpha.keyDown("ArrowLeft");
+    await alpha.cycleFocus(300);
+    await waitUntil("focus loss releases the held key but keeps the list", async () => {
+      const state = await alpha.keyState();
+      return state.uiMetrics.scoreboardVisible
+        && state.gameKeyBridge.forcedReleaseKeys > releasesBefore
+        && !state.gameKeyBridge.trackedCodes.includes("ArrowLeft");
+    }, 3000);
+    await alpha.keyUp("ArrowLeft");
+    await alpha.press("Space", 60);
+    await waitUntil("second Space closes the player list", async () => !(await alpha.metricsState()).uiMetrics.scoreboardVisible, 3000);
 
     const abilityState = async () => (await alpha.pageState()).uiMetrics.localGameplayState.abilities;
     const initialAbilities = await abilityState();
@@ -219,7 +219,7 @@ async function main() {
     if (!debugPeer.localGameplayState.debugMode || debugPeer.hudLineCount <= before.uiMetrics.hudLineCount) throw new Error("explicit debug mode did not enable diagnostics");
 
     flightEvidence.menu = { before: await captureMenuFlight(alpha) };
-    for (const key of ["Control", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "z", "x", "F3", "F8", "9", "0", "-", "`", "Delete"]) {
+    for (const key of ["Control", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "z", "x", "F3", "F8", "9", "0", "-", "Delete"]) {
       await alpha.press(key, 300);
     }
     flightEvidence.menu.after = await captureMenuFlight(alpha, flightEvidence.menu.before.frame.renderOrdinal);
@@ -327,6 +327,15 @@ async function main() {
     // Use genuine keyboard input on the ordinary Join form.
     await alpha.evaluate(`document.querySelector("#player-name-submit").focus(); true`);
     await alpha.press("Space", 60, false);
+    // The first join came from the URL and skipped the first-play controls
+    // welcome, so the manual Join shows it now. Accept it with a genuine key,
+    // as tools/browser_controls_welcome.mjs does.
+    const welcomeOpen = `document.querySelector("#controls-dialog")?.open === true && document.querySelector("#controls-dialog").dataset.welcome === "true"`;
+    if (await alpha.evaluate(`window.zubspaceMenu?.welcomeControls?.needed?.() === true`)) {
+      await waitUntil("first-play controls welcome opens", async () => alpha.evaluate(welcomeOpen), 5000);
+      await alpha.evaluate(`document.querySelector("#controls-ready").focus(); true`);
+      await alpha.press("Space", 60, false);
+    }
     await waitUntil("manual Join reconnects", async () => {
       const state = await alpha.pageState();
       return state.uiMetrics?.browserNetworkOwned === true && state.uiMetrics?.localGameplayState?.zoneMapReady === true;
@@ -346,7 +355,7 @@ async function main() {
       chatPresentationCaptures: { viewport: [640, 720], wrappedMessages: 10, compact: true, expanded: true, inputPadding: true },
       departedRosterRemoved: true, stayedInMenu,
       multifireAlias: { capabilityAtJoin: initialAbilities.multifireCapable, stateRestored: true },
-      playerList: { held: true, releaseCloses: true, focusLossCloses: true, flightAndActionsIsolated: true, inertialFlight: flightEvidence.list?.verdict, widths: [1280, 640, 320] },
+      playerList: { spaceToggles: true, secondPressCloses: true, focusLossKeepsOpen: true, staysOpenWhileFiring: true, widths: [1280, 640, 320] },
       manualRejoin: true, editedNameAdmitted: "menurejoined",
     }, capture());
     console.log(JSON.stringify(result, null, 2));

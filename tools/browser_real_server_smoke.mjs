@@ -1582,7 +1582,7 @@ async function openClient(chromePort, pageUrl, options = {}) {
         expression: `(() => {
           const form = document.querySelector('#player-name-form');
           const input = document.querySelector('#player-name-input');
-          const select = document.querySelector('#arena-select');
+          const select = document.querySelector('#zone-links');
           const button = document.querySelector('#player-name-submit');
           const formRect = form?.getBoundingClientRect();
           const inputRect = input?.getBoundingClientRect();
@@ -2055,8 +2055,8 @@ async function openClient(chromePort, pageUrl, options = {}) {
             zoneCatalogSource: window.__zubspaceZoneCatalogSource || null,
             zoneCatalog: window.__zubspaceZoneCatalog || null,
             zoneOptions: Array.from(
-              document.querySelector('#arena-select')?.options || [],
-              (option) => ({ value: option.value, text: option.textContent || '' }),
+              document.querySelectorAll('#zone-links a.zone-link'),
+              (link) => ({ value: link.dataset.zone || link.href, text: link.textContent || '' }),
             ),
             audioProbe: window.__zubAudioProbe || null,
             audioUnlock: window.__zubspaceAudioUnlockState || null,

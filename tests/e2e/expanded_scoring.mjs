@@ -64,12 +64,12 @@ async function main() {
   }
   async function tableCaptures(label) {
     for (let i = 0; i < clients.length; i++) {
-      await clients[i].keyDown("Space");
-      try {
-        await waitUntil("expanded table is held", async () => (await metrics(clients[i])).scoreboardVisible, 3000);
-        screenshots[`${label}-${names[i]}`] = await clients[i].screenshot();
-      } finally { await clients[i].keyUp("Space"); }
-      await waitUntil("table hides on release", async () => !(await metrics(clients[i])).scoreboardVisible, 3000);
+      // Space toggles the list: one press opens it, the next closes it.
+      await clients[i].press("Space", 60);
+      await waitUntil("expanded table opens", async () => (await metrics(clients[i])).scoreboardVisible, 3000);
+      screenshots[`${label}-${names[i]}`] = await clients[i].screenshot();
+      await clients[i].press("Space", 60);
+      await waitUntil("table closes on the second press", async () => !(await metrics(clients[i])).scoreboardVisible, 3000);
     }
   }
   const expected = Object.fromEntries(names.slice(0, 2).map(name => [name,

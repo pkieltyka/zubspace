@@ -675,7 +675,7 @@ impl ObjectiveRegistry {
 fn initial_powerball_scores(profile: &ServerObjectiveProfile) -> BTreeMap<u16, i64> {
     let mut scores = BTreeMap::new();
     if let ServerPowerballProfile::Enabled(profile) = &profile.powerballs
-        && profile.policy.capture_points >= 0
+        && profile.policy.capture_points > 0
     {
         for frequency in 0..POWERBALL_SCORE_BUCKETS as u16 {
             scores.insert(frequency, i64::from(profile.policy.capture_points));

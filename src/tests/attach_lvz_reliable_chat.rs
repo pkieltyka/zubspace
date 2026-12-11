@@ -165,7 +165,7 @@ fn nearest_spectate_target_uses_the_drawn_position() {
         .players
         .insert(11, test_network_player(11, 2, 4, Some(vec2(120.0, 100.0))));
     assert_eq!(
-        nearest_spectate_target(&world, vec2(100.0, 100.0), 3, false),
+        nearest_spectate_target(&world, vec2(100.0, 100.0), false, 3, false),
         Some(9)
     );
 }
@@ -187,12 +187,60 @@ fn nearest_spectate_target_respects_cloak_and_excludes_unpresented_or_attached_a
         .players
         .insert(11, test_network_player(11, 1, 4, Some(vec2(150.0, 100.0))));
     assert_eq!(
-        nearest_spectate_target(&world, vec2(100.0, 100.0), 3, false),
+        nearest_spectate_target(&world, vec2(100.0, 100.0), false, 3, false),
         Some(11)
     );
     assert_eq!(
-        nearest_spectate_target(&world, vec2(100.0, 100.0), 3, true),
+        nearest_spectate_target(&world, vec2(100.0, 100.0), false, 3, true),
         Some(9)
+    );
+}
+
+#[test]
+fn hide_concealed_zones_never_offer_cloaked_or_stealthed_players_to_spectators() {
+    let mut world = test_attach_world();
+    let mut cloaked = test_network_player(9, 1, 3, Some(vec2(105.0, 100.0)));
+    cloaked.togglables = STATUS_CLOAK;
+    world.players.insert(9, cloaked);
+    let mut stealthed = test_network_player(10, 1, 3, Some(vec2(106.0, 100.0)));
+    stealthed.togglables = STATUS_STEALTH;
+    world.players.insert(10, stealthed);
+    world
+        .players
+        .insert(11, test_network_player(11, 1, 4, Some(vec2(300.0, 100.0))));
+    // Not even a teammate's or X-Radar view of a cloaked player counts.
+    assert_eq!(
+        nearest_spectate_target(&world, vec2(100.0, 100.0), true, 3, true),
+        Some(11)
+    );
+    assert_eq!(
+        crate::spectate::eligible_spectate_targets(&world, true),
+        vec![11]
+    );
+    assert_eq!(
+        crate::spectate::next_spectate_target(
+            &world,
+            Some(11),
+            vec2(100.0, 100.0),
+            false,
+            true,
+            3,
+            true
+        ),
+        Some(11)
+    );
+    // Other zones keep the old rule: visible to X-Radar, stealth followable.
+    assert_eq!(
+        crate::spectate::eligible_spectate_targets(&world, false),
+        vec![9, 10, 11]
+    );
+    assert_eq!(
+        crate::spectate::random_spectate_target(&world, Some(11), true, |_| 0),
+        None
+    );
+    assert_eq!(
+        crate::spectate::random_spectate_target(&world, Some(11), false, |n| n - 1),
+        Some(10)
     );
 }
 
@@ -213,7 +261,7 @@ fn nearest_spectate_target_ignores_spectators_and_self() {
         .insert(12, test_network_player(12, 2, 4, None));
 
     assert_eq!(
-        nearest_spectate_target(&world, vec2(100.0, 100.0), 3, false),
+        nearest_spectate_target(&world, vec2(100.0, 100.0), false, 3, false),
         Some(11)
     );
 }
@@ -2947,7 +2995,15 @@ fn spectator_cycles_include_roster_actors_without_a_current_aoi_position() {
         .players
         .insert(11, test_network_player(11, 2, 4, None));
     assert_eq!(
-        crate::spectate::next_spectate_target(&world, Some(9), vec2(100.0, 100.0), false, 3, false),
+        crate::spectate::next_spectate_target(
+            &world,
+            Some(9),
+            vec2(100.0, 100.0),
+            false,
+            false,
+            3,
+            false
+        ),
         Some(11)
     );
     assert_eq!(
@@ -2956,13 +3012,22 @@ fn spectator_cycles_include_roster_actors_without_a_current_aoi_position() {
             Some(11),
             vec2(100.0, 100.0),
             false,
+            false,
             3,
             false
         ),
         Some(9)
     );
     assert_eq!(
-        crate::spectate::next_spectate_target(&world, Some(9), vec2(100.0, 100.0), true, 3, false),
+        crate::spectate::next_spectate_target(
+            &world,
+            Some(9),
+            vec2(100.0, 100.0),
+            true,
+            false,
+            3,
+            false
+        ),
         Some(11)
     );
 }

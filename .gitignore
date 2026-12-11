@@ -10,3 +10,5 @@
 /.debug/
 # Operator credentials (Cloudflare API token, tunnel tokens). Never commit.
 /.secrets/
+# Your own servers' deployment files (configs with hosts and IPs). Kept out of Git.
+/local/

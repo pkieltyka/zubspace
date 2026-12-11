@@ -1,4 +1,8 @@
 //! Per-connection spawn grace, never a general AFK timeout.
+//!
+//! An idle player is only moved to spectator once they have been idle for more
+//! than two minutes *and* another player (human or bot) has killed them. An
+//! idle player who is still alive keeps their ship.
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default)]
@@ -9,12 +13,18 @@ pub(crate) struct SpawnIdleTracker {
     started: bool,
     elapsed: Duration,
     last_poll: Option<Instant>,
+    /// Set when another player kills this one; cleared on respawn. It
+    /// survives the life advance that follows the death.
+    killed_by_player: bool,
 }
 
 impl SpawnIdleTracker {
     fn scope(&mut self, stream: u64, life: u32) {
         if self.scope == Some((stream, life)) {
             return;
+        }
+        if self.scope.is_none_or(|(old, _)| old != stream) {
+            self.killed_by_player = false;
         }
         if self.scope.is_none_or(|(old, _)| old != stream) || self.active {
             self.elapsed = Duration::ZERO;
@@ -47,12 +57,20 @@ impl SpawnIdleTracker {
         self.last_poll.get_or_insert(now);
     }
 
+    /// Record that another player (not the victim themself) killed this one.
+    pub(crate) fn killed_by_player(&mut self) {
+        self.killed_by_player = true;
+    }
+
     pub(crate) fn pause(&mut self, now: Instant) {
         self.last_poll = self.started.then_some(now);
     }
 
     pub(crate) fn due(&mut self, stream: u64, life: u32, now: Instant, alive: bool) -> bool {
         self.scope(stream, life);
+        if alive {
+            self.killed_by_player = false;
+        }
         let counting = self.started && !self.active && (!alive || self.ready);
         if counting {
             if let Some(last) = self.last_poll {
@@ -62,7 +80,7 @@ impl SpawnIdleTracker {
             }
         }
         self.last_poll = self.started.then_some(now);
-        counting && self.elapsed > Duration::from_secs(120)
+        counting && !alive && self.killed_by_player && self.elapsed > Duration::from_secs(120)
     }
 }
 
@@ -162,7 +180,14 @@ mod tests {
         );
         {
             let mut guard = state.lock().unwrap();
+            // Idle but alive: never moved, however long the idle lasts.
             enforce(&mut guard, 12100, now + Duration::from_secs(121));
+            assert_ne!(guard.clients[&id].player.ship, 8);
+            assert_eq!(guard.clients[&id].life_seq, life);
+            let client = guard.clients.get_mut(&id).unwrap();
+            client.alive = false;
+            client.spawn_idle.killed_by_player();
+            enforce(&mut guard, 12150, now + Duration::from_millis(121500));
             let client = &guard.clients[&id];
             assert_eq!(client.player.ship, 8);
             assert_eq!(client.life_seq, life + 1);
@@ -213,6 +238,8 @@ mod tests {
         client
             .spawn_idle
             .accepted_input(client.arena_stream_id, life, now, true, false);
+        client.alive = false;
+        client.spawn_idle.killed_by_player();
         while client.outgoing_reliable.can_retain_application_frames(2) {
             crate::reliable::send_reliable_payload(client, &[0x08]);
         }
@@ -230,18 +257,21 @@ mod tests {
         idle.accepted_input(1, 1, t, false, false);
         assert!(!idle.due(1, 1, t + Duration::from_secs(600), true));
         idle.accepted_input(1, 1, t + Duration::from_secs(600), true, false);
-        assert!(!idle.due(1, 1, t + Duration::from_secs(720), true));
-        assert!(idle.due(1, 1, t + Duration::from_millis(720001), true));
+        idle.killed_by_player();
+        assert!(!idle.due(1, 1, t + Duration::from_secs(720), false));
+        assert!(idle.due(1, 1, t + Duration::from_millis(720001), false));
     }
     #[test]
     fn spawn_idle_activity_cancels_for_life_but_respawn_and_new_arena_get_grace() {
         let t = Instant::now();
         let mut idle = SpawnIdleTracker::default();
         idle.accepted_input(1, 1, t, true, true);
-        assert!(!idle.due(1, 1, t + Duration::from_secs(3600), true));
+        idle.killed_by_player();
+        assert!(!idle.due(1, 1, t + Duration::from_secs(3600), false));
         idle.accepted_input(1, 2, t + Duration::from_secs(3601), true, false);
-        assert!(!idle.due(1, 2, t + Duration::from_secs(3721), true));
-        assert!(idle.due(1, 2, t + Duration::from_secs(3722), true));
+        idle.killed_by_player();
+        assert!(!idle.due(1, 2, t + Duration::from_secs(3721), false));
+        assert!(idle.due(1, 2, t + Duration::from_secs(3722), false));
         idle.accepted_input(2, 1, t + Duration::from_secs(3723), true, false);
         assert!(!idle.due(2, 1, t + Duration::from_secs(3724), true));
     }
@@ -255,7 +285,12 @@ mod tests {
             assert!(!idle.due(1, life, t + start + Duration::from_secs(20), true));
             assert!(!idle.due(1, life, t + start + Duration::from_secs(30), false));
         }
-        assert!(idle.due(1, 4, t + Duration::from_secs(121), false));
+        assert!(
+            !idle.due(1, 4, t + Duration::from_secs(121), false),
+            "dying without a killer (for example, to one's own bomb) never moves"
+        );
+        idle.killed_by_player();
+        assert!(idle.due(1, 4, t + Duration::from_secs(122), false));
     }
 
     #[test]
@@ -268,6 +303,29 @@ mod tests {
         assert!(!idle.due(1, 2, t + Duration::from_secs(300), true));
         idle.accepted_input(1, 2, t + Duration::from_secs(300), true, false);
         assert!(!idle.due(1, 2, t + Duration::from_secs(380), true));
-        assert!(idle.due(1, 2, t + Duration::from_secs(381), true));
+        assert!(!idle.due(1, 2, t + Duration::from_secs(381), true));
+        idle.killed_by_player();
+        assert!(idle.due(1, 3, t + Duration::from_secs(382), false));
+    }
+
+    #[test]
+    fn spawn_idle_only_moves_a_long_idle_player_another_player_killed() {
+        let t = Instant::now();
+        let mut idle = SpawnIdleTracker::default();
+        idle.accepted_input(1, 1, t, true, false);
+        // Alive and idle for an hour: keeps the ship.
+        assert!(!idle.due(1, 1, t + Duration::from_secs(3600), true));
+        // Killed after 60 s of idling: not yet two minutes, so respawns.
+        let mut idle = SpawnIdleTracker::default();
+        idle.accepted_input(1, 1, t, true, false);
+        assert!(!idle.due(1, 1, t + Duration::from_secs(50), true));
+        idle.killed_by_player();
+        assert!(!idle.due(1, 2, t + Duration::from_secs(60), false));
+        // The respawn clears the kill; staying idle and alive never moves.
+        idle.accepted_input(1, 2, t + Duration::from_secs(65), true, false);
+        assert!(!idle.due(1, 2, t + Duration::from_secs(400), true));
+        // The next kill by another player moves them at once.
+        idle.killed_by_player();
+        assert!(idle.due(1, 3, t + Duration::from_secs(401), false));
     }
 }

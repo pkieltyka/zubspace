@@ -522,12 +522,17 @@ pub(crate) struct ClientHandle {
     /// login (`ArenaLoginRequest::PROTOCOL_REVISION`); 0 for older clients.
     /// Gates wire forms they could not parse.
     pub(crate) protocol_revision: u8,
+    /// When this connection last received the zone news, which rate-limits
+    /// repeated news requests (`session::serve_news_request`).
+    pub(crate) news_sent_at: Option<std::time::Instant>,
     /// Consecutive sent snapshots in which each listed actor was held at its
     /// acknowledged state to fit the send budget
     /// (`snapshot::choose_snapshot_holds`).
     pub(crate) snapshot_holds: std::collections::HashMap<u16, u8>,
     pub(crate) maxed_spawn_loadout: bool,
     pub(crate) spawn_idle: crate::spawn_idle::SpawnIdleTracker,
+    /// The (ship, bounty) last checked against the monthly bounty records.
+    pub(crate) bounty_noted: Option<(u8, u16)>,
     pub(crate) session_summary: crate::session_summary::SessionSummary,
     pub(crate) quality_warnings: crate::connection_quality::QualityWarnings,
     /// Internal transport incarnation. Unlike the reusable Continuum player
@@ -1426,6 +1431,8 @@ pub(crate) struct ServerState {
     pub(crate) life_seq_watermarks: HashMap<u16, u32>,
     pub(crate) next_brick_id: u16,
     pub(crate) objectives: crate::objectives::ObjectiveRegistry,
+    /// Turf flag owners and payout timers (`crate::team_play`).
+    pub(crate) turf: crate::team_play::TurfState,
     pub(crate) turret_links: HashMap<u16, u16>,
     pub(crate) active_bricks: Vec<ServerBrick>,
     pub(crate) active_projectiles: ProjectileRegistry,
@@ -1484,6 +1491,11 @@ pub(crate) struct ServerState {
     pub(crate) next_hidden_prize_spawn_at_tick: Option<u32>,
     pub(crate) claimed_prizes: HashMap<u32, ServerPrizeReceipt>,
     pub(crate) identity_stats: HashMap<String, PlayerStats>,
+    /// Opt-in persistent monthly points and bounty records (`monthly.rs`).
+    pub(crate) monthly: crate::monthly::MonthlyStore,
+    /// When each player identity last bought each `?buy` item.
+    pub(crate) buy_cooldowns:
+        HashMap<(String, crate::server_commands::BuyItem), std::time::Instant>,
     pub(crate) visibility_index: VisibilityIndex,
     pub(crate) pending_position_inputs: PositionInputQueues,
     /// Transient handoff from position/weapon authority to the tick
@@ -1533,6 +1545,9 @@ pub(crate) struct ServerState {
     /// this map grow without bound over the lifetime of the process.
     pub(crate) signaling_rate_windows: HashMap<String, SignalingRateWindow>,
     pub(crate) bots: Vec<ServerBot>,
+    /// The turf flag each bot was last sent to, by bot id, so a bot keeps
+    /// its flag instead of switching whenever another becomes nearer.
+    pub(crate) bot_turf_flags: std::collections::BTreeMap<u16, usize>,
     /// Phase 2 polish (P1): reusable scratch buffer for the per-tick
     /// hull snapshot the projectile step consumes. `server_tick`
     /// overwrites entries in place so the inner exact motion-sample Vec keeps
@@ -2553,6 +2568,47 @@ impl ServerState {
 
     pub(crate) fn identity_matches_active_life(&self, identity: LifeIdentity) -> bool {
         self.active_life_identity(identity.player_id) == Some(identity)
+    }
+
+    /// Whether a kill changes wins and losses. With `bots_off_record` set, a
+    /// kill involving a bot, as killer or victim, changes neither side's
+    /// record; points, bounty and the kill message are unaffected.
+    ///
+    /// A team kill (`team_kill`) never changes either record.
+    pub(crate) fn kill_on_record(&self, killer_id: u16, victim_id: u16) -> bool {
+        !(self.team_kill(killer_id, victim_id)
+            || self.config.bots_off_record
+                && (killer_id >= crate::state::SERVER_BOT_ID_BASE
+                    || victim_id >= crate::state::SERVER_BOT_ID_BASE))
+    }
+
+    /// The frequency of a joined player or a server bot.
+    pub(crate) fn player_frequency(&self, player_id: u16) -> Option<u16> {
+        self.clients
+            .get(&player_id)
+            .map(|client| client.player.frequency)
+            .or_else(|| self.bot(player_id).map(|bot| bot.player.frequency))
+    }
+
+    /// Whether a kill is one teammate killing another (friendly fire, such as
+    /// a `friendly_bomb_blasts` blast). It earns no kill points or bounty and
+    /// changes nobody's wins or losses. A self-kill is not one.
+    pub(crate) fn team_kill(&self, killer_id: u16, victim_id: u16) -> bool {
+        killer_id != victim_id
+            && self.player_frequency(killer_id).is_some()
+            && self.player_frequency(killer_id) == self.player_frequency(victim_id)
+    }
+
+    /// Whether a bomb blast passes over this ship: a teammate of the bomber,
+    /// other than the bomber, unless `friendly_bomb_blasts` is set.
+    pub(crate) fn blast_spares(
+        &self,
+        player_id: u16,
+        frequency: u16,
+        owner_id: u16,
+        owner_frequency: u16,
+    ) -> bool {
+        !self.config.friendly_bomb_blasts && frequency == owner_frequency && player_id != owner_id
     }
 
     pub(crate) fn zone_map(&self) -> &'static ZoneMap {

@@ -1,0 +1,10 @@
+version=1
+id=17th-parallel
+display_name=17th Parallel
+map=pub.lvl
+map_sha256=f2f427b2b1e2e8101bfde7f7c8f09ab214b490baf62ec9e94f6ec9d849bb8742
+settings=arena.conf
+settings_sha256=29e15707bd97997b6b8f5b4bb24f9569c83771a12c22226cf2f10918be8defbc
+news=news.txt
+news_sha256=c0327671df9a7982c70f86817a8bf5bbb3fdd8452e9717870cd1c9ec2a2d93e8
+listed=1

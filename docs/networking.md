@@ -58,8 +58,9 @@ transport and the wire.
    player id and starts the session's writer.
 5. **Login.** The client sends a Continuum password login (`0x24`) carrying the
    player name and the browser's stored numeric identity. The identity is not
-   authenticated; the server only rejects invalid names and identities and
-   those already in use. A registered peer whose login has not been accepted
+   authenticated; the server only rejects invalid names and identities,
+   those already in use and, on a server keeping monthly stats, a name another
+   identity claimed this month (`ZUBSPACE_NAME_CLAIMED`). A registered peer whose login has not been accepted
    within 90 s is disconnected, which frees its player id and UDP port; the
    browser retries an in-use identity on the same connection for at most 45 s.
    On acceptance (`0x0a`) the client sends the arena login (`0x01`), which has

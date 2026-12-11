@@ -135,8 +135,12 @@ mod prizes;
 mod roster;
 #[path = "tests/scale_bench.rs"]
 mod scale_bench;
+#[path = "tests/server_commands.rs"]
+mod server_commands;
 #[path = "tests/snapshot.rs"]
 mod snapshot;
+#[path = "tests/team_play.rs"]
+mod team_play;
 #[path = "tests/zone_files.rs"]
 mod zone_files;
 

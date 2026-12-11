@@ -304,6 +304,7 @@ fn network_world_tracks_powerball_position_and_removal() {
             killer_pickup_unlock_tick: None,
             authoritative_unlock_provenance: false,
             age_since_update: 0.0,
+            motion: crate::network::PowerballMotion::from_wire(300, 450, 125, -75),
         })
     );
     assert_eq!(
@@ -371,13 +372,6 @@ fn network_world_tracks_powerball_position_and_removal() {
         }),
         Some((vec2(400.0, 500.0), vec2(16.0, 0.0), 56, 0.0))
     );
-    assert_eq!(
-        world
-            .powerballs
-            .get(&2)
-            .map(|ball| ball.radar_kind(&world, 7)),
-        Some(NetworkPowerballRadarKind::Loose)
-    );
 
     world.apply_event(&ClientProtocolEvent::PlayerEntered(
         PlayerRosterEntry::parse(&sample_player_enter_packet(9, b"carrier")).unwrap(),
@@ -434,14 +428,6 @@ fn network_world_tracks_powerball_position_and_removal() {
             < 0.001
     );
     assert!(!carried_ball.phased_passing(0.5));
-    assert_eq!(
-        carried_ball.radar_kind(&world, 7),
-        NetworkPowerballRadarKind::TeamCarrier
-    );
-    assert_eq!(
-        carried_ball.radar_kind(&world, 8),
-        NetworkPowerballRadarKind::EnemyCarrier
-    );
     world.update_powerballs(2.0);
     let carried_ball = world
         .powerballs
@@ -471,7 +457,12 @@ fn network_world_tracks_powerball_position_and_removal() {
         frequency: 3,
         team_points: 12_345,
     }));
-    assert_eq!(world.soccer_scores.get(&3), Some(&12_345));
+    assert_eq!(
+        world.soccer_scores.get(&3),
+        None,
+        "a goal's reward is not the team's score"
+    );
+    world.soccer_scores.insert(3, 1);
 
     world.apply_event(&ClientProtocolEvent::PowerballPosition(
         PowerballPositionUpdate {
@@ -2883,4 +2874,39 @@ fn a_carried_flag_countdown_lands_on_the_entity_and_clears_when_the_server_stops
         Some(0),
         "a server-reported zero must not leave the previous countdown on the entity"
     );
+}
+
+#[test]
+fn a_loose_ball_bounces_off_walls_and_slows_between_server_updates() {
+    let mut world = NetworkWorld::default();
+    let mut thrown = objective_update(1, 1, ObjectiveStateUpdate::STATE_ON_MAP);
+    thrown.objective_id = 1;
+    // Tile 10 is open, tile 11 is a wall: x = 168 px heading right at
+    // 200 px/s reaches the wall within a tenth of a second.
+    (thrown.x, thrown.y, thrown.velocity_x, thrown.velocity_y) = (168, 168, 2_000, 0);
+    world.apply_event(&ClientProtocolEvent::ObjectiveState(thrown));
+    let wall = |_: Option<u16>, x: u16, _: u16| x >= 11;
+    for _ in 0..30 {
+        world.update_powerballs_on_map(1.0 / 60.0, |_| 1_500, wall);
+    }
+    let ball = &world.powerballs[&1];
+    assert!(
+        ball.position.x < 176.0,
+        "never enters the wall: {}",
+        ball.position.x
+    );
+    assert!(ball.velocity.x < 0.0, "reflected back off the wall");
+    assert!(
+        ball.velocity.x > -200.0,
+        "friction slowed it: {}",
+        ball.velocity.x
+    );
+
+    // The next server update for the same throw keeps the decay so far.
+    let spent = world.powerballs[&1].motion.friction;
+    let mut later = objective_update(1, 2, ObjectiveStateUpdate::STATE_ON_MAP);
+    later.objective_id = 1;
+    (later.x, later.y, later.velocity_x, later.velocity_y) = (160, 168, -1_500, 0);
+    world.apply_event(&ClientProtocolEvent::ObjectiveState(later));
+    assert_eq!(world.powerballs[&1].motion.friction, spent);
 }

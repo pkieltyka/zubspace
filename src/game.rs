@@ -2,6 +2,9 @@ use super::*;
 
 mod actions;
 mod audio;
+mod display_preferences;
+mod zone_news;
+use display_preferences::DisplayPreferences;
 mod events;
 use events::AppliedCollectibleAckHistory;
 mod flags;
@@ -683,6 +686,16 @@ pub(crate) struct Game {
     semantic_input_counts: [u32; 12],
     spectator_mode: bool,
     spectating_player_id: Option<u16>,
+    /// The spectator camera picks a player to follow by itself: on entering
+    /// spectator mode and whenever the followed player hides or leaves.
+    /// Panning the camera turns it off; following someone turns it back on.
+    spectate_auto_follow: bool,
+    /// Nobody was eligible to follow, so the camera was parked at a random
+    /// spot; it stays there until someone eligible appears.
+    spectate_parked: bool,
+    /// The zone's `[Spectator] HideConcealed`: spectators may not follow
+    /// cloaked or stealthed players and get no X-Radar.
+    spectator_hide_concealed: bool,
     spectator_view_sequence: u16,
     arena_enter_time: f32,
     network_world: NetworkWorld,
@@ -755,7 +768,11 @@ pub(crate) struct Game {
     main_menu_requested: bool,
     scoreboard_visible: bool,
     scoreboard_scroll: player::player_list::PlayerListScroll,
+    /// Saved display choices (Esc menu T / N, Space, Shift+PgUp/PgDn).
+    display: DisplayPreferences,
     arena_directory_visible: bool,
+    /// This join's zone news and its request (Esc menu I reopens it).
+    zone_news: zone_news::ZoneNews,
     developer_overlay: bool,
     super_animation_age: f32,
     shield_animation_age: f32,
@@ -792,6 +809,10 @@ pub(crate) struct Game {
     thrust_sound_started: bool,
     thrust_sound_reversing: bool,
     thrust_sound_afterburning: bool,
+    /// The engine loop now playing (`Some(reversing)`), and whether the next
+    /// audio update must restart it from the beginning.
+    thrust_loop_playing: Option<bool>,
+    thrust_loop_restart: bool,
     afterburner_sound_play_count: u32,
     /// Last shared movement outcome, exposed only through diagnostic browser
     /// metrics so E2E can distinguish source-faithful capped Afterburner from

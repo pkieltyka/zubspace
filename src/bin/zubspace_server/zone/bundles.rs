@@ -33,6 +33,9 @@ const MAX_BUNDLE_DIRECTORY_ENTRIES: usize =
 pub(super) struct DiskZoneDefinition {
     pub(super) id: String,
     pub(super) display_name: String,
+    /// Manifest `listed=1|0`. `None` keeps an overridden embedded zone's
+    /// choice and leaves a new zone out of the menu's zone picker.
+    pub(super) listed: Option<bool>,
     pub(super) override_id: Option<String>,
     pub(super) map_filename: String,
     pub(super) map_bytes: Vec<u8>,
@@ -47,6 +50,7 @@ struct ParsedManifest {
     version: Option<String>,
     id: Option<String>,
     display_name: Option<String>,
+    listed: Option<String>,
     override_id: Option<String>,
     map: Option<String>,
     map_sha256: Option<String>,
@@ -212,6 +216,17 @@ fn load_bundle(
     let display_name =
         required(&manifest.display_name, "display_name", &manifest_path)?.to_string();
     validate_display_name(&display_name)?;
+    let listed = match manifest.listed.as_deref() {
+        None => None,
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        Some(other) => {
+            return Err(format!(
+                "zone bundle manifest {} has listed={other:?}; use 1 or 0",
+                manifest_path.display()
+            ));
+        }
+    };
     if let Some(override_id) = &manifest.override_id {
         validate_zone_id(override_id)?;
         if override_id != &id {
@@ -297,6 +312,7 @@ fn load_bundle(
     Ok(DiskZoneDefinition {
         id,
         display_name,
+        listed,
         override_id: manifest.override_id,
         map_filename,
         map_bytes,
@@ -349,6 +365,7 @@ fn parse_manifest(text: &str, path: &Path) -> Result<ParsedManifest, String> {
             "version" => &mut parsed.version,
             "id" => &mut parsed.id,
             "display_name" => &mut parsed.display_name,
+            "listed" => &mut parsed.listed,
             "override" => &mut parsed.override_id,
             "map" => &mut parsed.map,
             "map_sha256" => &mut parsed.map_sha256,

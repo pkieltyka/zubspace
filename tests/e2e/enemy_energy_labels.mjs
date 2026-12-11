@@ -150,10 +150,10 @@ async function main() {
     // The ordinary player list must not provide a second route to enemy
     // energy. Retain both rendered lists for review alongside native policy.
     for (const [label, observer] of [["ordinary", ordinary], ["debug", debug]]) {
-      await observer.keyDown("Space");
+      await observer.press("Space", 60);
       await waitUntil("player list opens", async () => (await metrics(observer)).scoreboardVisible, 3000);
       screenshots[`player-list-${label}`] = await observer.screenshot();
-      await observer.keyUp("Space");
+      await observer.press("Space", 60);
       await waitUntil("player list closes", async () => !(await metrics(observer)).scoreboardVisible, 3000);
     }
     for (const observer of [ordinary, debug]) {

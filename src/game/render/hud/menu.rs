@@ -1,18 +1,23 @@
 use super::*;
 
 const MENU_BASE_WIDTH: f32 = 284.0;
-const MENU_BASE_HEIGHT: f32 = 172.0;
+const MENU_BASE_HEIGHT: f32 = 196.0;
+/// Smallest panel height, still tall enough for every left-hand row.
+const MENU_MIN_HEIGHT: f32 = 176.0;
 const MENU_MARGIN: f32 = 12.0;
 const MENU_ROW_HEIGHT: f32 = 12.0;
 const MENU_TEXT_SCALE: f32 = 1.0;
 
-const MENU_LEFT_ROWS: [&str; 6] = [
-    "Esc = Resume",
+const MENU_LEFT_ROWS: [&str; 9] = [
+    "Esc, ` = Resume",
     "Q = Leave Arena",
     "Space = Player List",
-    "K = Controls",
+    "K, F1 = Controls",
     "Enter = Chat",
     "Alt = Full Map",
+    "T = Text Status",
+    "N = Name Position",
+    "I = Zone News",
 ];
 
 const MENU_SHIP_ROWS: [&str; 9] = [
@@ -130,7 +135,7 @@ impl Game {
 
 fn menu_panel_rect(screen_width: f32, screen_height: f32) -> Rect {
     let width = MENU_BASE_WIDTH.min((screen_width - MENU_MARGIN * 2.0).max(220.0));
-    let height = MENU_BASE_HEIGHT.min((screen_height - MENU_MARGIN * 2.0).max(150.0));
+    let height = MENU_BASE_HEIGHT.min((screen_height - MENU_MARGIN * 2.0).max(MENU_MIN_HEIGHT));
     let x = ((screen_width - width) * 0.5).max(MENU_MARGIN);
     let y = 3.0_f32.max(((screen_height - height) * 0.08).min(MENU_MARGIN));
     Rect::new(x, y, width, height)
@@ -149,7 +154,7 @@ mod tests {
             assert!(rect.x + rect.w <= width - MENU_MARGIN + 0.001);
             assert!(rect.y + rect.h <= height - MENU_MARGIN + 0.001);
             assert!(rect.w >= 220.0);
-            assert!(rect.h >= 150.0);
+            assert!(rect.h >= MENU_MIN_HEIGHT);
         }
     }
 
@@ -161,7 +166,7 @@ mod tests {
         assert!(used_right_height <= MENU_BASE_HEIGHT);
         // The detached fullscreen footer stays below the left-hand options,
         // including the panel's minimum supported height.
-        for height in [150.0, MENU_BASE_HEIGHT] {
+        for height in [MENU_MIN_HEIGHT, MENU_BASE_HEIGHT] {
             let footer_top = height - 18.0;
             assert!(used_left_height < footer_top - 6.0);
             assert!(footer_top + 12.0 <= height - 4.0);

@@ -39,6 +39,9 @@ and server select. The HTTP routes are listed in the
 - Contents: `/usr/local/bin/zubspace_server`, `/app/config`, the zone bundles
   in `/app/assets/zones`, and `LICENSE`, `ASSETS.md` plus the
   provenance documents under `/app/docs/`.
+- `/var/lib/zubspace`, owned by `zubspace`, holds an operator's `stats_file`
+  (persistent monthly points and bounty records). Mount a volume there to keep
+  it across container rebuilds.
 - Entrypoint `zubspace_server`, default arguments
   `--config /app/config/container.toml`. That file is
   `config/zubspace_server.toml` with `bind = "0.0.0.0:9001"` and
@@ -127,7 +130,29 @@ Where it shows up:
 | Server `GET /v1/status` field `version` | Full commit, fixed at build time |
 | Client `BUILD_INFO.json` field `git` | Full commit |
 | Client `BUILD_INFO.json` field `version` | First 12 characters of the commit plus short hashes of the WASM and JS assets; used as the `?v=` cache key |
-| Menu footer | `v<Cargo package version> · <first 8 characters>` |
+| Menu footer | `v<Cargo package version>[-<suffix>] · <first 8 characters>` |
+
+The footer's version gains a suffix when the client is built with
+`ZUBSPACE_VERSION_SUFFIX` set, for example
+`ZUBSPACE_VERSION_SUFFIX=myfork make release` shows `v0.1.4-myfork`. The
+suffix is letters, digits, dots and hyphens, starting with a letter or digit,
+at most 32 characters; anything else fails the build. Unset, the footer shows
+the plain package version. Container builds don't pass it through.
+
+`ZUBSPACE_PAGE_TITLE` sets the browser tab title the same way, for example
+`ZUBSPACE_PAGE_TITLE="My Zone" ZUBSPACE_VERSION_SUFFIX=myfork make release`.
+It also replaces the `og:title` and `twitter:title` share-card titles. It is
+at most 120 characters with no control characters and is HTML-escaped; unset,
+the page keeps its stock title. Container builds don't pass it through either.
+
+`ZUBSPACE_SOURCE_URL` replaces both GitHub links (menu footer and Credits),
+for example `ZUBSPACE_SOURCE_URL=https://github.com/me/zubspace`. A link off
+`github.com` is labelled "Source" instead of "GitHub". `ZUBSPACE_HOME_URL`
+adds a link to the zone's own home page after it in the footer, and
+`ZUBSPACE_HOME_TITLE` sets its text (default "Home page"). Both URLs must be
+`http://` or `https://`, at most 300 characters; the title is at most 60
+characters and HTML-escaped. A title without a home URL fails the build.
+Unset, the links are unchanged. Container builds don't pass these through.
 
 The commit names `HEAD`. Uncommitted changes in a working tree are built into
 an image but not reflected in its identity; `scripts/deploy.sh` avoids this by
@@ -195,6 +220,7 @@ Settings that matter for a deployment:
 | `bind` | `ZUBSPACE_SERVER_BIND` | `--bind` | `127.0.0.1:9001` | HTTP listener (signaling, status, API) |
 | `zone` | `ZUBSPACE_SERVER_ZONE` | `--zone` | `chaos-zone` | The active zone |
 | `zone_bundle_root` | `ZUBSPACE_SERVER_ZONE_ROOT` | `--zone-root` | empty (embedded zones only) | Directory of disk zone bundles |
+| `news_dir` | `ZUBSPACE_SERVER_NEWS_DIR` | `--news-dir` | empty (bundled news) | A directory of `<zone id>.txt` files, or one file for every zone, that replaces zones' bundled news; see [Zone news](#zone-news) |
 | `allow_zone_overrides` | `ZUBSPACE_SERVER_ALLOW_ZONE_OVERRIDES` | `--allow-zone-overrides` | `false` | Let disk bundles replace embedded zones |
 | `max_players` | `ZUBSPACE_SERVER_MAX_PLAYERS` | `--max-players` | `500` | RTC session capacity (at most 768); arena admission counts humans plus bots against the smaller of this and 500 |
 | `bot_count` | `ZUBSPACE_SERVER_BOT_COUNT` | `--bot-count` | `0` | Server-owned bots, simulated inside the server tick |
@@ -204,6 +230,7 @@ Settings that matter for a deployment:
 | `rtc_udp_path_mtu` | `ZUBSPACE_SERVER_RTC_UDP_PATH_MTU` | `--rtc-udp-path-mtu` | `0` | Measured IPv4 path MTU, 1280–65535; 0 keeps the stack default |
 | `rtc_ice_urls`, `rtc_ice_username`, `rtc_ice_credential`, `rtc_ice_policy` | `ZUBSPACE_SERVER_RTC_ICE_*` | `--rtc-ice-*` | empty, `all` | Server-side STUN/TURN |
 | `signaling_*` | `ZUBSPACE_SERVER_SIGNALING_*` | `--signaling-*` | see below | Signaling security |
+| `stats_file`, `persistent_points`, `bounty_records` | `ZUBSPACE_SERVER_STATS_FILE`, `ZUBSPACE_SERVER_PERSISTENT_POINTS`, `ZUBSPACE_SERVER_BOUNTY_RECORDS` | `--stats-file`, `--persistent-points`, `--bounty-records` | none, `false`, `false` | Monthly points and `?bounty` records kept in a JSON file; see [gameplay](gameplay.md#monthly-points-bounty-records-and-buying) |
 | `log_*`, `metrics_listen`, `client_debug_trace` | `ZUBSPACE_SERVER_LOG_*`, `ZUBSPACE_SERVER_METRICS_LISTEN`, `ZUBSPACE_SERVER_CLIENT_DEBUG_TRACE` | `--log-*`, `--metrics-listen`, `--client-debug-trace` | text logs, no metrics | See [observability](observability.md) |
 
 The network-efficiency settings `send_budget_kib_per_second`,
@@ -211,6 +238,61 @@ The network-efficiency settings `send_budget_kib_per_second`,
 `rtc_defer_sack_to_data` are described in [networking](networking.md); the
 connection-quality thresholds `quality_*` in
 [connection quality](connection-quality.md).
+
+### Zones on other instances
+
+One server process plays one zone at a time. To offer several zones at once,
+run a complete Zubspace instance (client, nginx and game server) per zone,
+on this host or another, and link them from each instance's main menu by
+declaring the others as `[[remote_zone]]` tables in the server config:
+
+```toml
+[[remote_zone]]
+id = "17th-parallel"                               # zone id on that instance
+display_name = "17th Parallel"                     # name on the menu's zone link
+url = "https://17th.example.com/"                  # that instance's page
+server_url = "https://17th-server.example.com"     # optional: its game server, for a live count
+```
+
+- `/v1/zones` publishes these as `remote_zones`. The main menu shows each one
+  as a link marked ↗ to `url` with `?zone=<id>`: a different instance with
+  its own players, names and storage. A `?zone=<id>` link to this instance
+  for a remote zone opens on this server's own zone instead.
+- With `server_url`, the menu reads that server's public
+  `/v1/zones/<id>` (served with `Access-Control-Allow-Origin: *`) every five
+  seconds for the player count. While that request fails, or the server does
+  not offer that zone, the link is grayed out as "(offline)" and cannot be
+  clicked; it comes back on the next successful check. A zone without
+  `server_url` cannot be checked and always stays clickable.
+- `id` follows the zone id rules below, `display_name` is 1–32 printable
+  ASCII characters, and `url`/`server_url` must be absolute `http://` or
+  `https://` URLs of at most 512 bytes. Ids must be unique; at most 64.
+- Locally, one instance per zone, each in its own terminal:
+
+  | Zone | Command | Client | Server |
+  | --- | --- | --- | --- |
+  | Chaos Zone (the default) | `make start` or `make start INSTANCE=chaos` | 7000 | 9001 |
+  | 17th Parallel | `make start INSTANCE=17th-parallel` | 7100 | 9101 |
+  | Extreme | `make start INSTANCE=extreme` | 7200 | 9201 |
+
+  The three configs declare each other, so each menu links the other two.
+  `make start INSTANCE=<name>` reads `config/zubspace_server.<name>.toml`,
+  takes the server port from its `bind`, serves the client 2001 ports lower
+  and writes `/tmp/zubspace-*-<name>.log`; `make stop` stops every instance.
+  For one run, `make start SERVER_PORT=9500` binds the game server there
+  (passed as `--bind`, which overrides the config) and moves the client to
+  7499, and `make start STATIC_PORT=8000` moves only the client. Other
+  instances' `[[remote_zone]]` links still name the configured ports.
+- `allow_zone_switching` (default `true`) lets a login switch an empty
+  server to another zone in its catalog, as servers always have. Set it to
+  `false`, pass `--no-zone-switching`, or use `make start ZONE_SWITCHING=false`
+  to keep an instance on its `zone`: the menu then lists only that zone (plus
+  remote links) and other zones are refused with `ZUBSPACE_ARENA_LOCKED`.
+- A remote declaration wins over a local zone with the same id: this server
+  stops listing its own copy and refuses logins that would switch to it
+  (`ZUBSPACE_ARENA_REMOTE`; the menu explains). The server's own `zone` cannot
+  be declared remote. This lets every host ship the same `assets/zones` while
+  each instance plays one zone.
 
 ### Zone bundles
 
@@ -249,6 +331,9 @@ lvz=aiq.lvz,<64 hex>
 - Bounds: at most 64 zones, 64 LVZ files per zone, 1,048,559 bytes per map or
   LVZ file, 256 KiB for settings or news, and 32 MiB of transferable files per
   zone.
+- `listed=1` offers the zone as a link on the main menu; `listed=0` or
+  leaving it out keeps it reachable only by `?zone=<id>`. An override that
+  leaves it out keeps the embedded zone's choice (Chaos listed, Extreme not).
 - A new zone omits `override`. Replacing an embedded zone needs both
   `override=<same id>` in the manifest and `allow_zone_overrides = true`. The
   checked-in configs enable overrides and ship same-id bundles for both
@@ -270,6 +355,42 @@ docker run --rm --network host \
 
 Bundle contents are trusted operator configuration; protect the directory with
 ordinary file ownership.
+
+### Zone news
+
+Players see a zone's news when they enter it (Esc menu I shows it again). By
+default that is the bundle's `news.txt`, which is pinned by SHA-256 in
+`zone.bundle`, so changing it means editing the bundle, updating the digest
+and restarting.
+
+To change news without a commit, rebuild or restart, set `news_dir` to a
+directory on the host and put the zone's news there as `<zone id>.txt` (for
+example `17th-parallel.txt`):
+
+```toml
+news_dir = "/etc/zubspace/news"
+```
+
+`news_dir` can instead name a single file, which is then the news for every
+zone that server plays. That suits an instance locked to one zone:
+
+```sh
+ZUBSPACE_SERVER_NEWS_DIR=local/news.txt make start INSTANCE=17th-parallel
+```
+
+The startup log line reports `news_dir_kind` (directory, file or missing), and
+a path that does not exist also logs a warning, so a typo shows at once.
+
+- The server reads the file each time a player's client asks for the news, so
+  an edit reaches the next player who enters the zone. A browser that saw the
+  old news opens the dialog again because the text changed.
+- A zone with no file there keeps its bundled news. A file that cannot be read
+  or is larger than 64 KiB is ignored with a warning, and the bundled news is
+  sent instead. A missing path is treated as an empty directory.
+- The file is plain 8-bit text; any line ending works. It is never interpreted
+  as markup.
+- In a container, mount the directory read-only, for example
+  `-v /srv/zubspace/news:/etc/zubspace/news:ro`.
 
 ## UDP ports and capacity
 

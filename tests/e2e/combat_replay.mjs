@@ -1112,6 +1112,8 @@ function keyEvent(key) {
   if (key === "Home") return { key: "Home", code: "Home", keyCode: 36 };
   if (key === "End") return { key: "End", code: "End", keyCode: 35 };
   if (key === "Insert") return { key: "Insert", code: "Insert", keyCode: 45 };
+  if (key === "PageUp") return { key: "PageUp", code: "PageUp", keyCode: 33 };
+  if (key === "PageDown") return { key: "PageDown", code: "PageDown", keyCode: 34 };
   if (/^F(?:2|3|4|5|6|8|9|10|11)$/.test(key)) {
     const number = Number(key.slice(1));
     return { key, code: key, keyCode: 111 + number };

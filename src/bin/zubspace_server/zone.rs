@@ -64,6 +64,8 @@ static ZONE_IDS: OnceLock<Box<[&'static str]>> = OnceLock::new();
 pub(crate) struct ZoneMap {
     pub(crate) zone_id: Cow<'static, str>,
     pub(crate) display_name: Cow<'static, str>,
+    /// Offered in the main menu's zone picker (`/v1/zones` `listed`).
+    pub(crate) listed: bool,
     pub(crate) filename: Cow<'static, str>,
     pub(crate) news_filename: Cow<'static, str>,
     pub(crate) news_bytes: Cow<'static, [u8]>,
@@ -84,6 +86,14 @@ pub(crate) struct ZoneMap {
     pub(crate) lvz_files: Vec<ZoneFile>,
     pub(crate) settings_packet: Cow<'static, [u8]>,
     pub(crate) brick_span: u8,
+    /// `[MaxedLoadout] BouncingBullets` from the zone's arena.conf.
+    pub(crate) maxed_loadout_bouncing: bool,
+    /// `[Buy]` from the zone's arena.conf: what `?buy` sells, if anything.
+    pub(crate) buy_rules: Option<crate::server_commands::BuyRules>,
+    /// `[DamageLoss]` from the zone's arena.conf.
+    pub(crate) damage_loss: Option<crate::damage_loss::DamageLossRules>,
+    /// Teams, turf flags and flag payouts (`crate::team_play`).
+    pub(crate) team_rules: crate::team_play::ZoneTeamRules,
     pub(crate) resource_usage: ZoneCatalogUsage,
 }
 
@@ -268,6 +278,7 @@ fn build_zone_map(definition: &ZoneDefinition) -> ZoneMap {
     build_zone_map_parts(
         Cow::Borrowed(definition.id),
         Cow::Borrowed(definition.display_name),
+        definition.listed,
         Cow::Borrowed(definition.map_filename),
         Cow::Borrowed(definition.map_bytes),
         Cow::Borrowed(definition.news_filename),
@@ -281,9 +292,11 @@ fn build_zone_map(definition: &ZoneDefinition) -> ZoneMap {
     .expect("embedded server zone should be valid")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_zone_map_parts(
     id: Cow<'static, str>,
     display_name: Cow<'static, str>,
+    listed: bool,
     map_filename: Cow<'static, str>,
     map_bytes: Cow<'static, [u8]>,
     news_filename: Cow<'static, str>,
@@ -309,6 +322,22 @@ fn build_zone_map_parts(
     let settings_packet =
         crate::arena_settings::settings_packet_from_bundle(id.as_ref(), settings_bytes)?;
     let brick_span = crate::arena_settings::brick_span_from_bundle(id.as_ref(), settings_bytes)?;
+    let maxed_loadout_bouncing =
+        crate::arena_settings::maxed_loadout_bouncing_from_bundle(id.as_ref(), settings_bytes)?;
+    let buy_rules = crate::arena_settings::buy_rules_from_bundle(id.as_ref(), settings_bytes)?;
+    let damage_loss =
+        crate::arena_settings::damage_loss_rules_from_bundle(id.as_ref(), settings_bytes)?;
+    let team_rules = crate::arena_settings::team_settings_from_bundle(id.as_ref(), settings_bytes)?
+        .into_rules(
+            crate::team_play::flag_tiles_in_file_order(
+                &map_bytes.as_ref()[lvl_tile_record_offset(map_bytes.as_ref())?..],
+            ),
+            crate::team_play::tiles_in_file_order(
+                &map_bytes.as_ref()[lvl_tile_record_offset(map_bytes.as_ref())?..],
+                172,
+            ),
+            &tiles,
+        );
 
     let mut lvz_render_usage = crate::lvz_archive::LvzRenderUsage::default();
     let mut lvz_render_images = BTreeMap::<std::sync::Arc<str>, usize>::new();
@@ -429,6 +458,7 @@ fn build_zone_map_parts(
     Ok(ZoneMap {
         zone_id: id,
         display_name,
+        listed,
         filename: map_filename,
         news_filename,
         news_bytes,
@@ -444,6 +474,10 @@ fn build_zone_map_parts(
         lvz_files,
         settings_packet: Cow::Owned(settings_packet),
         brick_span,
+        maxed_loadout_bouncing,
+        buy_rules,
+        damage_loss,
+        team_rules,
         resource_usage: ZoneCatalogUsage {
             source: source_bytes,
             encoded: transfer_bytes,
@@ -553,9 +587,16 @@ fn load_configured_zone_maps(
             .into_iter()
             .map(|(filename, bytes)| (Cow::Owned(filename), Cow::Owned(bytes)))
             .collect::<Vec<_>>();
+        // An override that does not say keeps the embedded zone's choice.
+        let listed = definition.listed.unwrap_or_else(|| {
+            maps.iter()
+                .find(|map| map.zone_id.as_ref() == id)
+                .is_some_and(|map| map.listed)
+        });
         let disk_map = build_zone_map_parts(
             Cow::Owned(id.clone()),
             Cow::Owned(definition.display_name),
+            listed,
             Cow::Owned(definition.map_filename),
             Cow::Owned(definition.map_bytes),
             Cow::Owned(definition.news_filename),
@@ -1594,6 +1635,41 @@ fn flag_positions_from_tiles(tiles: &[u8]) -> Vec<ZoneFlag> {
 // re-imported here via `wire::*`. Keeping a single implementation prevents
 // server-computed checksums from drifting from the client's.
 
+/// A map with a shipped zone's real tiles and otherwise synthetic metadata,
+/// for tests of geometry in zones that load from disk.
+#[cfg(test)]
+pub(crate) fn test_map_from_lvl(relative_path: &str) -> ZoneMap {
+    let data = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(relative_path))
+        .expect("shipped level file");
+    ZoneMap {
+        zone_id: "lvl-geometry-test".into(),
+        display_name: "LVL Geometry Test".into(),
+        listed: false,
+        filename: "lvl-geometry-test.lvl".into(),
+        news_filename: "".into(),
+        news_bytes: (&[][..]).into(),
+        tiles: parse_lvl_tiles(&data).expect("shipped level parses"),
+        no_flag_drop_tiles: Default::default(),
+        checksum: 0,
+        sha256: [0; crate::zone_wire::SHA256_BYTES],
+        compressed: Vec::new(),
+        map_checksum: 0,
+        continuum_crc32: 0,
+        flags: Vec::new(),
+        objective_profile: crate::objectives::ServerObjectiveProfile::disabled(),
+        lvz_files: Vec::new(),
+        settings_packet: crate::arena_settings::arena_settings_packet_for_zone(CHAOS_ZONE_ID)
+            .expect("chaos settings")
+            .into(),
+        brick_span: 10,
+        maxed_loadout_bouncing: true,
+        buy_rules: None,
+        damage_loss: None,
+        team_rules: Default::default(),
+        resource_usage: Default::default(),
+    }
+}
+
 fn parse_lvl_tiles(data: &[u8]) -> Result<Vec<u8>, String> {
     let offset = lvl_tile_record_offset(data)?;
     let tile_bytes = &data[offset..];
@@ -1931,6 +2007,64 @@ mod dynamic_zone_identity_tests {
     }
 
     #[test]
+    fn menu_listing_comes_from_each_zone_bundle() {
+        fn listed(catalog: &ServerZoneCatalog, id: &str) -> bool {
+            catalog
+                .maps()
+                .iter()
+                .find(|map| map.zone_id.as_ref() == id)
+                .expect("zone in catalog")
+                .listed
+        }
+        fn append(directory: &Path, line: &str) {
+            let manifest = directory.join(bundles::BUNDLE_MANIFEST_FILENAME);
+            let mut text = std::fs::read_to_string(&manifest).expect("manifest");
+            text.push_str(line);
+            std::fs::write(manifest, text).expect("manifest rewrite");
+        }
+
+        let embedded = load_server_zone_catalog(None, false).expect("embedded catalog");
+        assert!(listed(&embedded, "chaos-zone"));
+        assert!(!listed(&embedded, "extreme"), "Extreme stays URL-only");
+
+        let root = TempZoneRoot::new();
+        root.write_valid_bundle("quiet-zone", "Quiet Zone", None);
+        let picked = root.write_valid_bundle("picked-zone", "Picked Zone", None);
+        append(&picked, "listed=1\n");
+        // An override that says nothing keeps Chaos in the picker.
+        root.write_valid_bundle("chaos-zone", "Chaos Zone", Some("chaos-zone"));
+        let catalog = load_server_zone_catalog(root.path.to_str(), true).expect("catalog");
+        assert!(
+            !listed(&catalog, "quiet-zone"),
+            "new zones are unlisted by default"
+        );
+        assert!(listed(&catalog, "picked-zone"));
+        assert!(listed(&catalog, "chaos-zone"));
+        assert!(
+            crate::connection::server_zone_catalog_json(catalog.maps()).contains(
+                r#""id":"picked-zone","display_name":"Picked Zone","map":"test.lvl","listed":true"#
+            )
+        );
+
+        let root = TempZoneRoot::new();
+        let hidden = root.write_valid_bundle("chaos-zone", "Chaos Zone", Some("chaos-zone"));
+        append(&hidden, "listed=0\n");
+        let catalog = load_server_zone_catalog(root.path.to_str(), true).expect("catalog");
+        assert!(
+            !listed(&catalog, "chaos-zone"),
+            "an override can hide its zone"
+        );
+
+        let root = TempZoneRoot::new();
+        let invalid = root.write_valid_bundle("odd-zone", "Odd Zone", None);
+        append(&invalid, "listed=yes\n");
+        let error = load_server_zone_catalog(root.path.to_str(), true)
+            .err()
+            .expect("listed accepts only 1 or 0");
+        assert!(error.contains("listed"), "{error}");
+    }
+
+    #[test]
     fn embedded_overrides_require_both_operator_and_manifest_opt_in() {
         let root = TempZoneRoot::new();
         root.write_valid_bundle("chaos-zone", "Chaos Zone", Some("chaos-zone"));
@@ -2035,7 +2169,7 @@ mod dynamic_zone_identity_tests {
         let catalog = load_server_zone_catalog(root.path.to_str(), false).unwrap();
         assert_eq!(
             crate::connection::server_zone_catalog_json(catalog.maps()),
-            r#"{"ok":true,"zones":[{"id":"chaos-zone","display_name":"Chaos Zone","map":"bdhadar.lvl"},{"id":"extreme","display_name":"Extreme","map":"doomsy8.lvl"},{"id":"punct-zone","display_name":"Zone! 42?","map":"test.lvl"}]}"#
+            r#"{"ok":true,"zones":[{"id":"chaos-zone","display_name":"Chaos Zone","map":"bdhadar.lvl","listed":true},{"id":"extreme","display_name":"Extreme","map":"doomsy8.lvl","listed":false},{"id":"punct-zone","display_name":"Zone! 42?","map":"test.lvl","listed":false}]}"#
         );
     }
 
@@ -2189,6 +2323,7 @@ mod dynamic_zone_identity_tests {
         let result = build_zone_map_parts(
             Cow::Borrowed("test-zone"),
             Cow::Borrowed("Test Zone"),
+            false,
             Cow::Borrowed("test.lvl"),
             Cow::Borrowed(&[]),
             Cow::Borrowed("news.txt"),
@@ -2203,6 +2338,7 @@ mod dynamic_zone_identity_tests {
         ZoneMap {
             zone_id: Cow::Owned(format!("z{index}")),
             display_name: Cow::Owned(format!("Zone {index}")),
+            listed: false,
             filename: Cow::Borrowed("test.lvl"),
             news_filename: Cow::Borrowed("news.txt"),
             news_bytes: Cow::Borrowed(&[]),
@@ -2218,6 +2354,10 @@ mod dynamic_zone_identity_tests {
             lvz_files: Vec::new(),
             settings_packet: Cow::Borrowed(&[]),
             brick_span: 1,
+            maxed_loadout_bouncing: true,
+            buy_rules: None,
+            damage_loss: None,
+            team_rules: Default::default(),
             resource_usage: usage,
         }
     }
@@ -2294,6 +2434,7 @@ mod dynamic_zone_identity_tests {
         let error = build_zone_map_parts(
             Cow::Owned("aggregate-zone".to_string()),
             Cow::Owned("Aggregate Zone".to_string()),
+            false,
             Cow::Owned("test.lvl".to_string()),
             Cow::Borrowed(map_bytes),
             Cow::Owned("news.txt".to_string()),

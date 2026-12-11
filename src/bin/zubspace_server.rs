@@ -50,6 +50,10 @@ mod combat_timeline_reference_model;
 mod config;
 #[path = "zubspace_server/connection.rs"]
 mod connection;
+#[path = "zubspace_server/remote_zones.rs"]
+mod remote_zones;
+#[path = "zubspace_server/team_play.rs"]
+mod team_play;
 // Measurement policy is being integrated with authenticated RTC probes and
 // the server-owned spectator lifecycle; it is not enforcement by itself.
 #[allow(dead_code)]
@@ -59,8 +63,14 @@ mod connection_quality;
 mod connection_quality_protocol;
 #[path = "../continuum.rs"]
 mod continuum;
+#[path = "zubspace_server/damage_loss.rs"]
+mod damage_loss;
 #[path = "../protocol/forced_spectator.rs"]
 mod forced_spectator_protocol;
+#[path = "zubspace_server/monthly.rs"]
+mod monthly;
+#[path = "zubspace_server/server_commands.rs"]
+mod server_commands;
 #[path = "zubspace_server/spawn_idle.rs"]
 mod spawn_idle;
 #[path = "../spectator_view.rs"]
@@ -225,6 +235,29 @@ pub(crate) const DOOR_FIRST_TILE_ID: u8 = 162;
 pub(crate) const DOOR_LAST_TILE_ID: u8 = 169;
 pub(crate) const OPEN_DOOR_TILE_ID: u8 = DOOR_LAST_TILE_ID + 1;
 pub(crate) const DOOR_MODE_LOCAL_INCREMENT: i16 = i16::MIN;
+/// Set by SIGINT or SIGTERM; the main loop saves pending monthly stats and
+/// returns at its next pass instead of the process dying mid-save.
+static STOP_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn request_stop(_signal: libc::c_int) {
+    STOP_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn install_stop_handlers() {
+    let handler = request_stop as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // Only an atomic store runs in the handler, which is signal-safe.
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
+    }
+}
+
+/// Save what the stats store has not written yet, then report the stop.
+fn stop_server(state: &Arc<Mutex<ServerState>>, reason: &str) {
+    monthly::save_pending(&mut state.lock().expect("server state should not be poisoned"));
+    info!(reason, "zubspace server stopped");
+}
+
 fn main() -> io::Result<()> {
     let started_at = Instant::now();
     let config = ServerConfig::from_env_args(env::args()).map_err(|err| {
@@ -272,6 +305,12 @@ fn main() -> io::Result<()> {
         .lock()
         .expect("server state should not be poisoned")
         .initialize_configured_bots();
+    monthly::load(
+        &mut state.lock().expect("server state should not be poisoned"),
+        std::time::SystemTime::now(),
+    )
+    .map_err(|err| std::io::Error::other(err))?;
+    install_stop_handlers();
     let _metrics_listener = observability::start_metrics_listener(&state, started_at)?;
     info!(
         bind = %config.listen_addr,
@@ -281,6 +320,8 @@ fn main() -> io::Result<()> {
         rtc = %format!("http://{}/v1/rtc/offer", config.listen_addr),
         zone = %config.default_zone,
         zone_bundle_root = %config.zone_bundle_root.as_deref().unwrap_or("embedded-only"),
+        news_dir = %config.news_dir.as_deref().unwrap_or("bundled"),
+        news_dir_kind = %news_dir_kind(config.news_dir.as_deref()),
         allow_zone_overrides = config.allow_zone_overrides,
         max_players = config.max_players,
         bot_count = config.bot_count,
@@ -354,9 +395,13 @@ fn main() -> io::Result<()> {
             };
             println!("{}", admin_command_response(&state, &command));
             if command == AdminCommand::Shutdown {
-                info!("zubspace server stopped");
+                stop_server(&state, "admin command");
                 return Ok(());
             }
+        }
+        if STOP_REQUESTED.load(std::sync::atomic::Ordering::SeqCst) {
+            stop_server(&state, "signal");
+            return Ok(());
         }
 
         let now = Instant::now();
@@ -526,3 +571,22 @@ fn spawn_admin_stdin_reader() -> mpsc::Receiver<String> {
 #[cfg(test)]
 #[path = "zubspace_server/tests.rs"]
 mod tests;
+
+/// How the startup log describes `news_dir`, so a typo shows at once instead
+/// of only on the first news request.
+fn news_dir_kind(news_dir: Option<&str>) -> &'static str {
+    let Some(path) = news_dir.map(std::path::Path::new) else {
+        return "unset";
+    };
+    if path.is_dir() {
+        "directory: <zone id>.txt per zone"
+    } else if path.is_file() {
+        "file: the news for every zone"
+    } else {
+        tracing::warn!(
+            path = %path.display(),
+            "news_dir does not exist; zones send their bundled news"
+        );
+        "missing"
+    }
+}

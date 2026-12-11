@@ -805,7 +805,10 @@ pub(crate) fn score_powerball_goal(
     }
     let scoring_team = scoring_frequency;
     let mut staged = registry.clone();
-    if profile.policy.capture_points >= 0 {
+    // CapturePoints > 0: teams start with points and a goal takes one from the
+    // goal's owner. 0 or negative: every goal is +1 for the scorer (0 is how
+    // ASSS and 17th Parallel run plain, never-ending goal counts).
+    if profile.policy.capture_points > 0 {
         if let Some(owner_frequency) = owner_frequency {
             let owner_score = staged.powerball_score(owner_frequency);
             if owner_score > 0 {
@@ -1350,7 +1353,12 @@ pub(crate) fn powerball_game_winner(
                 .unwrap_or(highest)
         });
     let score = registry.powerball_score(winning_team);
-    if profile.policy.capture_points >= 0 {
+    // Plain goal counting (CapturePoints=0) has no target score, so the game
+    // never ends; the scores just keep counting.
+    if profile.policy.capture_points == 0 {
+        return None;
+    }
+    if profile.policy.capture_points > 0 {
         return match profile.policy.soccer_mode {
             1 | 2 => (registry.powerball_score(winning_team ^ 1) == 0).then_some(winning_team),
             3..=6 => ((0..super::registry::POWERBALL_SCORE_BUCKETS as u16)

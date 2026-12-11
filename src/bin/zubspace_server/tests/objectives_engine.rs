@@ -7572,3 +7572,64 @@ fn mode_five_frequency_two_uses_primary_x_branch_and_complement() {
         6
     ));
 }
+
+#[test]
+fn zero_capture_points_count_every_goal_and_never_end_the_game() {
+    // 17th Parallel's soccer: CapturePoints=0, WinBy=0. Three balls let one
+    // registry record three goals without waiting for respawns.
+    let mut policy = crate::objectives::synthetic_powerball_policy();
+    policy.capture_points = 0;
+    let mut registry = ObjectiveRegistry::new(complete_profile(
+        0,
+        3,
+        crate::objectives::synthetic_flag_policy(),
+        policy,
+        0,
+        ObjectiveTeamLimits::default(),
+    ));
+    assert_eq!(registry.powerball_score(0), 0);
+    assert_eq!(registry.powerball_score(1), 0);
+    let participants = [
+        ObjectiveParticipant {
+            player_id: 10,
+            frequency: 0,
+            safe: false,
+        },
+        ObjectiveParticipant {
+            player_id: 11,
+            frequency: 1,
+            safe: false,
+        },
+    ];
+    // Freq 0 scores in the east goals (x >= 512 tiles), three times.
+    for goal_number in 1..=3 {
+        let ball = registry
+            .create_powerball(PowerballState::OnMap {
+                x: 9_000,
+                y: 100,
+                velocity_x: 0,
+                velocity_y: 0,
+                pickup_unlock_tick: None,
+            })
+            .unwrap();
+        let goal = score_powerball_goal(
+            &mut registry,
+            ball.identity,
+            ball.version,
+            0,
+            9_000,
+            100,
+            &participants,
+            100,
+            |_, _| false,
+        )
+        .unwrap();
+        assert_eq!(
+            goal.winning_frequency, None,
+            "no target score, no game over"
+        );
+        assert_eq!(registry.powerball_score(0), goal_number);
+        assert_eq!(registry.powerball_score(1), 0);
+        assert!(goal.awards.iter().all(|award| award.player_id == 10));
+    }
+}

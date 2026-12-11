@@ -72,9 +72,11 @@ pub(crate) fn register_connection_with_sender_in_state_at_tick(
         id,
         ClientHandle {
             protocol_revision: 0,
+            news_sent_at: None,
             snapshot_holds: Default::default(),
             maxed_spawn_loadout,
             spawn_idle: Default::default(),
+            bounty_noted: None,
             session_summary: Default::default(),
             quality_warnings: Default::default(),
             session_id,
@@ -516,10 +518,29 @@ fn join_arena_at_tick_inner(
             .advance_client_life_at_tick(player_id, tick)
             .expect("joining client should be registered");
         state.set_client_spawn_aoi_observer(player_id);
+        // A team zone puts every joiner on the smaller team; free-for-all
+        // zones keep each player on their own frequency.
+        let team_rules = &state.zone_map().team_rules;
+        let team = if team_rules.team_play() {
+            Some(crate::team_play::balanced_team(
+                &state,
+                player_id,
+                team_rules.teams,
+            ))
+        } else if state.config.free_for_all {
+            // A team number from an earlier zone on this server must not
+            // follow the player into free-for-all.
+            Some(player_id)
+        } else {
+            None
+        };
         let client = state
             .clients
             .get_mut(&player_id)
             .expect("joining client should be registered");
+        if let Some(team) = team {
+            client.player.frequency = team;
+        }
         client.retired_movement_corrections.clear();
         client.adaptive_presentation = Default::default();
         client.player.ship = ship;
@@ -592,6 +613,7 @@ fn join_arena_at_tick_inner(
         objective_replay.extend(current_turret_packets_for_state(&state));
         objective_replay.extend(current_brick_packets_for_state_at_tick(&mut state, tick));
         objective_replay.extend(current_powerball_packets_for_state(&state));
+        objective_replay.extend(crate::team_play::turf_join_packets(&mut state));
         objective_replay.extend(objective_state_replay_packets(&state, tick));
         objective_replay.extend(current_hidden_prize_packets_for_state_at_tick(
             &mut state, tick,

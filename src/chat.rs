@@ -256,6 +256,13 @@ pub(crate) fn network_info_messages(
     messages
 }
 
+/// A chat line that starts with `?` is a command, never public chat. The game
+/// answers its own (`?ping`, `?status`, `?sound`...) and sends the rest to the
+/// server, which replies privately.
+pub(crate) fn is_chat_command(input: &str) -> bool {
+    input.trim_start().starts_with('?')
+}
+
 pub(crate) fn parse_status_command(input: &str) -> bool {
     input.trim().eq_ignore_ascii_case("?status")
 }
@@ -423,6 +430,9 @@ pub(crate) fn format_network_chat_message(
         .map(str::to_string)
         .unwrap_or_else(|| format!("#{sender_id}"));
     match chat_type {
+        // Arena messages come from the server itself, never from a player,
+        // even though their sender field is 0 (a real player id).
+        ChatMessageRequest::ARENA_TYPE => message.to_string(),
         ChatMessageRequest::TEAM_TYPE => format!("{sender} (team): {message}"),
         ChatMessageRequest::PRIVATE_TYPE => format!("{sender} -> you: {message}"),
         _ => format!("{sender}: {message}"),
@@ -433,6 +443,31 @@ impl LocalChatMessage {
     fn with_sound(mut self, sound: u8) -> Self {
         self.request = self.request.with_sound(sound);
         self
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    #[test]
+    fn question_mark_lines_are_commands_and_arena_messages_have_no_name() {
+        assert!(is_chat_command("?buy=bounce"));
+        assert!(is_chat_command("  ?bounty"));
+        assert!(!is_chat_command("hi ?bounty"));
+        assert_eq!(
+            format_network_chat_message(
+                ChatMessageRequest::ARENA_TYPE,
+                Some("Tester"),
+                0,
+                "Bought it."
+            ),
+            "Bought it."
+        );
+        assert_eq!(
+            format_network_chat_message(2, Some("Ann"), 3, "hi"),
+            "Ann: hi"
+        );
     }
 }
 

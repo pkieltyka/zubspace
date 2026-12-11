@@ -93,7 +93,9 @@ async function main() {
         nameLabel: document.querySelector('label[for="player-name-input"]').textContent,
         nameFocused: document.activeElement === document.querySelector("#player-name-input"),
         arena: window.__zubspaceArena,
-        selector: !!document.querySelector("#arena-select"),
+        // The zone picker appears only when the server lists more than one
+        // zone; this server runs the embedded zones, where only Chaos is listed.
+        selector: document.querySelector("#zone-selector")?.hidden === false,
         play: document.querySelector("#player-name-submit").textContent,
         disabled: document.querySelector("#player-name-submit").disabled,
         ships: [...document.querySelectorAll(".ship-option")].map(button => ({ name: button.getAttribute("aria-label"), selected: button.getAttribute("aria-checked") })),
@@ -149,10 +151,19 @@ async function main() {
           return { open: modal.open, fits: rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight,
             keys, name: document.querySelector("#player-name-input").value,
             footer: document.querySelector(".menu-controls-text").textContent,
+            layout: modal.dataset.layout,
             noZone: !document.querySelector("#menu-arena-name"),
             build: document.querySelector("#menu-build").textContent };
         })()`);
-        if (!/^v[0-9]+\.[0-9]+\.[0-9]+.* · [a-f0-9]{8}$/.test(state.build) || !state.open || !state.fits || !state.noZone || state.name || state.footer !== "ARROWS to fly · X or CTRL for bullets · Z or TAB for bombs" ||
+        // A fresh profile starts on the Modern layout (zubspaceInstallControlsLayout);
+        // later visits keep the layout saved by the previous visit.
+        const footers = {
+          "1": "ARROWS to fly · X or CTRL for bullets · Z or TAB for bombs",
+          "2": "WASD to fly · , for bullets · . for bombs",
+          all: "WASD or ARROWS to fly · , or X or CTRL for bullets · . or Z or TAB for bombs",
+        };
+        if (!/^v[0-9]+\.[0-9]+\.[0-9]+.* · [a-f0-9]{8}$/.test(state.build) || !state.open || !state.fits || !state.noZone || state.name ||
+            (size === "desktop" && state.layout !== "2") || state.footer !== footers[state.layout] ||
             !["ESC", "ENTER", "CTRL", "TAB", "↑", "←", "↓", "→", ..."1234567890"].every(key => state.keys.includes(key)) ||
             state.keys.some(key => /WASD|^F[0-9]+$|HOME|END/.test(key))) throw new Error(`invalid keyboard guide: ${JSON.stringify(state)}`);
         await save(`menu-controls-${size}.png`);
@@ -160,7 +171,8 @@ async function main() {
         await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
         await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
         if (!await evaluate(`document.querySelector("#controls-dialog").contains(document.activeElement)`)) throw new Error("keyboard guide lost focus");
-        // Both layouts are lit by default. Two more Tabs reach Layout 2, and Enter dims Layout 1's keys.
+        // "Both layouts" lights every key. Two more Tabs reach Layout 2, and Enter dims Layout 1's keys.
+        await evaluate(`document.querySelector('[data-layout-option="all"]').click(); true`);
         const litKeys = () => evaluate(`[...document.querySelectorAll("#controls-keyboard .flight-key")]
           .filter(key => getComputedStyle(key).backgroundColor !== "rgb(13, 13, 13)").map(key => key.querySelector("kbd").textContent)`);
         const both = await litKeys();
@@ -177,7 +189,8 @@ async function main() {
             ![...wasdKeys, "SHIFT"].every(key => layout2.lit.includes(key)) || arrowKeys.some(key => layout2.lit.includes(key)))
           throw new Error(`invalid keyboard layouts: ${JSON.stringify({ both, layout2 })}`);
         await save(`menu-controls-wasd-${size}.png`);
-        await evaluate(`document.querySelector('[data-layout-option="all"]').click(); true`);
+        // Leave the default (Modern) layout saved for the screens that follow.
+        await evaluate(`document.querySelector('[data-layout-option="2"]').click(); true`);
         await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
         await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
         await waitUntil("Escape closes keyboard guide", async () => evaluate(`!document.querySelector("#controls-dialog").open`), 2000);

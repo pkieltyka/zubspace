@@ -38,6 +38,11 @@ impl Game {
             age: 0.0,
             remote_source,
         });
+        // Headless authority tests carry no audio assets.
+        #[cfg(test)]
+        if self.assets.0.is_none() {
+            return;
+        }
 
         if let Some(sound) = self.assets.bullet_impact_sound.as_ref() {
             let volume = if remote_source.is_some() {
@@ -328,21 +333,8 @@ impl Game {
             return;
         }
 
-        let sound = if reversing {
-            self.assets.reverse_thrust.as_ref()
-        } else {
-            self.assets.thrust.as_ref()
-        };
-
-        if let Some(sound) = sound {
-            play_sound(
-                sound,
-                PlaySoundParams {
-                    looped: false,
-                    volume: self.effect_volume(0.22),
-                },
-            );
-        }
+        // `update_thrust_audio` plays the engine loop; a transition restarts it.
+        self.thrust_loop_restart = true;
         if afterburner_started {
             self.afterburner_sound_play_count = self.afterburner_sound_play_count.wrapping_add(1);
         }

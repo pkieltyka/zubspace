@@ -21,6 +21,15 @@
   }
   global.zubspaceMenuIsMobileDevice = mobileDevice;
   global.zubspaceMenuZoneHint = zoneHint;
+  // The zone the menu starts on: the URL's ?zone= / ?arena= when given,
+  // otherwise the zone the server is playing (its catalog `default`), so an
+  // instance that plays another zone opens on that zone, not Chaos.
+  function startingZone(params, zones) {
+    if (params.has("zone") || params.has("arena")) return zoneHint(params);
+    const served = Array.isArray(zones) ? zones.find(zone => zone?.default === true) : null;
+    return typeof served?.id === "string" ? served.id : zoneHint(params);
+  }
+  global.zubspaceMenuStartingZone = startingZone;
   global.zubspaceMenuPopulation = population;
   const playerName = {
     normalize(value) {
@@ -39,6 +48,25 @@
     },
   };
   global.zubspacePlayerName = playerName;
+  // A ready-made pilot name for the Random button: two short words, or one
+  // word and a number, always within the 14-character name rules.
+  const nameWords = {
+    first: ["Rogue", "Iron", "Shadow", "Nova", "Silent", "Crimson", "Lucky", "Rusty", "Swift", "Void",
+      "Solar", "Grim", "Neon", "Feral", "Stray", "Cosmic", "Ghost", "Static", "Blaze", "Frost"],
+    second: ["Pilot", "Comet", "Viper", "Falcon", "Raider", "Wraith", "Spark", "Drifter", "Hawk", "Ace",
+      "Nomad", "Jackal", "Orbit", "Bandit", "Lancer", "Shark", "Talon", "Rocket", "Specter", "Moth"],
+  };
+  function randomPlayerName(random = Math.random) {
+    const pick = list => list[Math.floor(random() * list.length) % list.length];
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const name = random() < 0.5
+        ? `${pick(nameWords.first)} ${pick(nameWords.second)}`
+        : `${pick(nameWords.second)}${10 + Math.floor(random() * 90) % 90}`;
+      if (playerName.valid(name)) return name;
+    }
+    return `Pilot${10 + Math.floor(random() * 90) % 90}`;
+  }
+  global.zubspaceRandomPlayerName = randomPlayerName;
   const admissionMessages = {
     1: "That username is currently in use. Try another name.",
     2: "Sorry, the arena is full at this time.",
@@ -46,9 +74,13 @@
     4: "Your previous session is still connected. Close the other game and try again.",
     5: "Use 1–14 letters, numbers, !, *, - or _, with single spaces between words.",
     6: "Couldn't open the game connection. Your network may be blocking the UDP traffic the game needs (common on work, school and some public Wi-Fi). Try another network.",
+    7: "That zone isn't open right now. The server runs one zone at a time and switches only when no one is playing. Pick the open zone or try again later.",
+    8: "That zone is hosted on another Zubspace server. Pick it from the Zone list to go there.",
+    9: "This server plays only its own zone. Pick a zone from the Zone list.",
+    10: "That name belongs to another player this month. Try another name.",
   };
   global.zubspaceMenuAdmission = {
-    message(code) { return [1, 2, 3, 4, 5, 6].includes(code) ? admissionMessages[code] : null; },
+    message(code) { return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(code) ? admissionMessages[code] : null; },
     recoverStoredIdentity(rejection, stored, name, playerId) {
       // The roster is only an advisory. Let the server decide whether this
       // stored identity is waiting for its own stale session or another user.
@@ -94,6 +126,61 @@
         return { ...retry, name: playerName.normalize(retry.name) };
       } catch { return null; }
     },
+  };
+  // Zone news (`src/game/zone_news.rs`). The text is set as textContent, so a
+  // news file is never parsed as markup. The panel never takes keyboard focus
+  // or blocks game input: the first new key press closes it and still reaches
+  // the game, so a player is never held up by the news. A join opens it by
+  // itself only for news this browser has not seen for that zone; an explicit
+  // request (Esc menu I) always opens it. While another dialog (the first-play
+  // controls welcome) is open, the news waits for it to close.
+  global.zubspaceCreateNewsPanel = ({ panel, text, others = [], zone, storage }) => {
+    const key = "zubspace.news-seen.v1";
+    const fingerprint = value => {
+      let hash = 0x811c9dc5;
+      for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 0x01000193);
+      return (hash >>> 0).toString(16).padStart(8, "0");
+    };
+    const readSeen = () => {
+      try {
+        const seen = JSON.parse(storage().getItem(key) || "{}");
+        return seen && typeof seen === "object" && !Array.isArray(seen) ? seen : {};
+      } catch { return {}; }
+    };
+    const memory = {};
+    const show = (news, automatic) => {
+      const zoneId = String(zone() || "");
+      const value = String(news ?? "");
+      if (automatic) {
+        if (!value.trim()) return false;
+        const hash = fingerprint(value);
+        if ((readSeen()[zoneId] ?? memory[zoneId]) === hash) return false;
+        const blocker = others.find(other => other.open);
+        if (blocker) {
+          blocker.addEventListener("close", () => show(value, true), { once: true });
+          return false;
+        }
+        memory[zoneId] = hash;
+        try {
+          const seen = readSeen();
+          seen[zoneId] = hash;
+          storage().setItem(key, JSON.stringify(seen));
+        } catch { /* storage may be blocked; remember for this page */ }
+      }
+      text.textContent = value.trim() ? value : "This zone has no news.";
+      text.scrollTop = 0;
+      panel.hidden = false;
+      return true;
+    };
+    show.isOpen = () => !panel.hidden;
+    show.close = () => { panel.hidden = true; };
+    // A key press (not auto-repeat from a key already held) closes the panel.
+    // The event is left alone, so the game still receives it.
+    show.handleKey = event => {
+      if (event.type === "keydown" && !event.repeat && !panel.hidden) panel.hidden = true;
+    };
+    show.fingerprint = fingerprint;
+    return show;
   };
   // Acknowledgement is browser-local; storage may be unavailable in private mode.
   global.zubspaceCreateControlsWelcome = ({ dialog, button, title, storage }) => {
@@ -255,6 +342,21 @@
     footer: document.querySelector(".menu-controls-text"),
     storage: () => global.localStorage,
   });
+  const news = document.querySelector("#news-panel");
+  document.body.appendChild(news);
+  const showNews = global.zubspaceCreateNewsPanel({
+    panel: news,
+    text: document.querySelector("#news-text"),
+    others: [dialog],
+    zone: () => global.__zubspaceArena || "",
+    storage: () => global.localStorage,
+  });
+  global.zubspaceShowNews = showNews;
+  addEventListener("keydown", showNews.handleKey, true);
+  // Pointer presses never move focus off the game canvas; wheel scrolling and
+  // the close button still work.
+  news.addEventListener("mousedown", event => event.preventDefault());
+  document.querySelector("#news-close").addEventListener("click", () => showNews.close());
   const controlsOpen = document.querySelector("#controls-open");
   const controlsClose = document.querySelector("#controls-close");
   const credits = document.querySelector("#credits-dialog");

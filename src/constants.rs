@@ -3,6 +3,13 @@ pub(crate) const TILE_SIZE: f32 = 16.0;
 pub(crate) const MAP_TILES: i32 = 1024;
 pub(crate) const SAFE_TILE_ID: u8 = 171;
 pub(crate) const SPECTATOR_SHIP: u8 = 8;
+/// Server bots take player ids from here up (the server's
+/// `SERVER_BOT_ID_BASE`); people's ids are below it.
+pub(crate) const SERVER_BOT_ID_BASE: u16 = 0x0300;
+
+pub(crate) fn is_server_bot_id(player_id: u16) -> bool {
+    player_id >= SERVER_BOT_ID_BASE && player_id != crate::INVALID_PLAYER_ID
+}
 pub(crate) const STATUS_STEALTH: u8 = 1 << 0;
 pub(crate) const STATUS_CLOAK: u8 = 1 << 1;
 pub(crate) const STATUS_XRADAR: u8 = 1 << 2;

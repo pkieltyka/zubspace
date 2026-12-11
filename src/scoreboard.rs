@@ -39,6 +39,10 @@ pub(crate) struct ScoreboardEntry {
     pub(crate) banner: Option<[u8; PLAYER_BANNER_BYTES]>,
     pub(crate) active: bool,
     pub(crate) local: bool,
+    /// In spectator mode (ship 8) rather than a ship, alive or dead.
+    pub(crate) spectator: bool,
+    /// A bot rather than a person.
+    pub(crate) bot: bool,
 }
 
 impl ScoreboardEntry {
@@ -120,6 +124,8 @@ pub(crate) fn scoreboard_entries(
         banner: network_world.personal_banner,
         active: true,
         local: true,
+        spectator: local_network_stats.is_some_and(|player| player.ship >= 8),
+        bot: false,
     });
 
     for bot in bots {
@@ -139,6 +145,8 @@ pub(crate) fn scoreboard_entries(
             banner: None,
             active: bot.respawn_timer <= 0.0,
             local: false,
+            spectator: false,
+            bot: true,
         });
     }
 
@@ -162,6 +170,8 @@ pub(crate) fn scoreboard_entries(
             banner: player.banner,
             active: player.ship < 8 && player.position.is_some(),
             local: false,
+            spectator: player.ship >= 8,
+            bot: crate::is_server_bot_id(player.player_id),
         });
     }
 
@@ -224,6 +234,95 @@ fn grouped_scoreboard_rows(
     rows
 }
 
+/// One line of the player list: a team's header or a player.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PlayerListLine {
+    /// The header above a team, as the reference game's Team Sort draws it:
+    /// the team's frequency (`None` for the spectators' group) and how many
+    /// players it lists.
+    Team {
+        frequency: Option<u16>,
+        players: usize,
+    },
+    Player(ScoreboardEntry),
+}
+
+impl PlayerListLine {
+    pub(crate) fn player_id(&self) -> Option<u16> {
+        match self {
+            Self::Player(entry) => entry.player_id,
+            Self::Team { .. } => None,
+        }
+    }
+
+    pub(crate) fn entry(&self) -> Option<&ScoreboardEntry> {
+        match self {
+            Self::Player(entry) => Some(entry),
+            Self::Team { .. } => None,
+        }
+    }
+}
+
+/// Lays out the player list. When players share a frequency (team play), it
+/// groups them under team headers as the reference game's Team Sort does: the
+/// viewer's own team first, then the other teams by frequency, then the
+/// spectators. Each group keeps the order of `entries`. When no two players
+/// share a frequency (free-for-all), the list stays a flat list of players.
+pub(crate) fn player_list_lines(entries: Vec<ScoreboardEntry>) -> Vec<PlayerListLine> {
+    let mut team_sizes: BTreeMap<u16, usize> = BTreeMap::new();
+    for frequency in entries
+        .iter()
+        .filter(|entry| !entry.spectator)
+        .filter_map(|entry| entry.frequency)
+    {
+        *team_sizes.entry(frequency).or_default() += 1;
+    }
+    if !team_sizes.values().any(|&players| players > 1) {
+        return entries.into_iter().map(PlayerListLine::Player).collect();
+    }
+    let own_team = entries
+        .iter()
+        .find(|entry| entry.local && !entry.spectator)
+        .and_then(|entry| entry.frequency);
+    // Sort key: own team, other teams by frequency, players with no
+    // frequency (offline bots), then spectators.
+    let group = |entry: &ScoreboardEntry| -> (u8, u16) {
+        match (entry.spectator, entry.frequency) {
+            (true, _) => (3, 0),
+            (false, Some(frequency)) if Some(frequency) == own_team => (0, frequency),
+            (false, Some(frequency)) => (1, frequency),
+            (false, None) => (2, 0),
+        }
+    };
+    let mut entries = entries;
+    entries.sort_by_key(|entry| group(entry));
+    let mut lines = Vec::with_capacity(entries.len() + team_sizes.len() + 1);
+    let mut start = 0;
+    while start < entries.len() {
+        let key = group(&entries[start]);
+        let end = entries[start..]
+            .iter()
+            .position(|entry| group(entry) != key)
+            .map_or(entries.len(), |offset| start + offset);
+        lines.push(PlayerListLine::Team {
+            frequency: if entries[start].spectator {
+                None
+            } else {
+                entries[start].frequency
+            },
+            players: end - start,
+        });
+        lines.extend(
+            entries[start..end]
+                .iter()
+                .cloned()
+                .map(PlayerListLine::Player),
+        );
+        start = end;
+    }
+    lines
+}
+
 /// Current playing roster only; score ties resolve to the lowest player ID.
 /// Death/respawn does not remove a player from contention, but spectating or
 /// leaving the arena does. Sum in u64 to preserve the full wire score range.
@@ -276,5 +375,101 @@ mod leader_tests {
             arena_score_leader([(2, 0, u32::MAX, 0), (8, 0, u32::MAX, 1)]),
             Some(8)
         );
+    }
+}
+
+#[cfg(test)]
+mod player_list_line_tests {
+    use super::{PlayerListLine, ScoreboardEntry, player_list_lines};
+
+    fn entry(name: &str, frequency: u16, local: bool, spectator: bool) -> ScoreboardEntry {
+        ScoreboardEntry {
+            player_id: Some(frequency * 100 + name.len() as u16),
+            name: name.into(),
+            frequency: Some(frequency),
+            ship_type: 0,
+            kills: 0,
+            kill_points: 0,
+            assists: 0,
+            deaths: 0,
+            bounty: 0,
+            flag_goals: 0,
+            ball_goals: 0,
+            energy: 0.0,
+            banner: None,
+            active: !spectator,
+            local,
+            spectator,
+            bot: false,
+        }
+    }
+
+    fn describe(lines: &[PlayerListLine]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| match line {
+                PlayerListLine::Team { frequency, players } => {
+                    format!(
+                        "{}:{players}",
+                        frequency.map_or("spec".into(), |f| f.to_string())
+                    )
+                }
+                PlayerListLine::Player(entry) => entry.name.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn teams_are_grouped_own_team_first_then_by_frequency_then_spectators() {
+        let lines = player_list_lines(vec![
+            entry("me", 1, true, false),
+            entry("ann", 0, false, false),
+            entry("bob", 1, false, false),
+            entry("cat", 0, false, true),
+            entry("dan", 0, false, false),
+        ]);
+        assert_eq!(
+            describe(&lines),
+            ["1:2", "me", "bob", "0:2", "ann", "dan", "spec:1", "cat"]
+        );
+        assert_eq!(lines[0].player_id(), None);
+        assert!(lines[1].entry().is_some_and(|entry| entry.local));
+    }
+
+    #[test]
+    fn a_spectating_viewer_sits_with_the_spectators() {
+        let lines = player_list_lines(vec![
+            entry("me", 1, true, true),
+            entry("ann", 0, false, false),
+            entry("bob", 1, false, false),
+            entry("dan", 0, false, false),
+        ]);
+        assert_eq!(
+            describe(&lines),
+            ["0:2", "ann", "dan", "1:1", "bob", "spec:1", "me"]
+        );
+    }
+
+    #[test]
+    fn free_for_all_stays_a_flat_list() {
+        let lines = player_list_lines(vec![
+            entry("me", 1, true, false),
+            entry("ann", 2, false, false),
+            entry("cat", 3, false, true),
+            entry("bob", 3, false, false),
+        ]);
+        assert_eq!(describe(&lines), ["me", "ann", "cat", "bob"]);
+    }
+}
+
+#[cfg(test)]
+mod bot_id_tests {
+    #[test]
+    fn server_bots_are_known_by_their_player_ids() {
+        assert!(!crate::is_server_bot_id(0));
+        assert!(!crate::is_server_bot_id(767));
+        assert!(crate::is_server_bot_id(768));
+        assert!(crate::is_server_bot_id(1023));
+        assert!(!crate::is_server_bot_id(crate::INVALID_PLAYER_ID));
     }
 }

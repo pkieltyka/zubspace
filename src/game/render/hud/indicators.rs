@@ -75,6 +75,31 @@ impl Game {
         }
     }
 
+    /// The reference game's text status column: one left-hand list of weapon
+    /// levels, toggles and item counts in place of the icon strips (Esc, T).
+    pub(super) fn draw_text_status_column(&self) {
+        let top = reference_game_indicator_top_y(screen_height());
+        let row_step = self.assets.tall_font.line_height() + 1.0;
+        for (index, row) in text_status_rows(&self.ship).into_iter().enumerate() {
+            let Some(row) = row else {
+                continue;
+            };
+            let y = top + index as f32 * row_step;
+            if row.active {
+                draw_rectangle(
+                    0.0,
+                    y,
+                    self.assets.tall_font.measure_width(row.text.trim_end()),
+                    self.assets.tall_font.line_height(),
+                    TEXT_STATUS_ACTIVE_BACKGROUND,
+                );
+            }
+            self.assets
+                .tall_font
+                .draw_scaled(&row.text, 0.0, y, row.color, TextAlign::Left, 1.0);
+        }
+    }
+
     fn draw_hud_icon(&self, frame: usize, x: f32, y: f32) {
         draw_texture_ex(
             &self.assets.icons.texture,
@@ -280,6 +305,87 @@ impl Game {
     }
 }
 
+/// Dark red behind an active toggle, sampled from the reference game.
+const TEXT_STATUS_ACTIVE_BACKGROUND: Color = Color::new(128.0 / 255.0, 0.0, 0.0, 1.0);
+
+#[derive(Debug, PartialEq)]
+struct TextStatusRow {
+    text: String,
+    color: TextColor,
+    active: bool,
+}
+
+/// Fourteen fixed rows: gun, bomb, MultiFire, Stealth, Cloak, X-Radar,
+/// AntiWarp, then Bursts, Repels, Decoys, Thors, Bricks, Rockets and Portals.
+/// A row the ship lacks stays blank so the others never move.
+fn text_status_rows(ship: &Ship) -> [Option<TextStatusRow>; 14] {
+    let plain = |text: String| {
+        Some(TextStatusRow {
+            text,
+            color: TextColor::White,
+            active: false,
+        })
+    };
+    // Toggle names are centred in a seven-character field, as in the reference game.
+    let toggle = |label: &str, capable: bool, active: bool, color: TextColor| {
+        capable.then(|| TextStatusRow {
+            text: format!("{label:^7}"),
+            color,
+            active,
+        })
+    };
+    let count = |label: &str, value: u32| (value > 0).then(|| format!("{label}:{value}"));
+    let gun = (ship.gun_level > 0).then(|| {
+        format!(
+            "{}Gun{}",
+            if ship.bouncing_bullets { "B" } else { "" },
+            ship.gun_level
+        )
+    });
+    let bomb = (ship.bomb_level > 0).then(|| {
+        let mut text = format!(
+            "{}Bomb{}",
+            if ship.proximity_bombs { "P" } else { "" },
+            ship.bomb_level
+        );
+        if ship.shrapnel_upgrades > 0 {
+            text.push_str(&format!("-{}", ship.shrapnel_upgrades));
+        }
+        text
+    });
+    [
+        gun.and_then(plain),
+        bomb.and_then(plain),
+        toggle(
+            "Multi",
+            ship.multifire_capable,
+            ship.multifire,
+            TextColor::White,
+        ),
+        toggle(
+            "Stealth",
+            ship.stealth_capable,
+            ship.stealth,
+            TextColor::Blue,
+        ),
+        toggle("Cloak", ship.cloak_capable, ship.cloak, TextColor::Blue),
+        toggle("XRadar", ship.xradar_capable, ship.xradar, TextColor::Blue),
+        toggle(
+            "AntiWarp",
+            ship.antiwarp_capable,
+            ship.antiwarp,
+            TextColor::Blue,
+        ),
+        count("Bursts", ship.bursts).and_then(plain),
+        count("Repels", ship.repels).and_then(plain),
+        count("Decoys", ship.decoys).and_then(plain),
+        count("Thors", ship.thors).and_then(plain),
+        count("Bricks", ship.bricks).and_then(plain),
+        count("Rockets", ship.rockets).and_then(plain),
+        count("Portals", ship.portals).and_then(plain),
+    ]
+}
+
 pub(super) fn left_item_panel_bounds(
     screen_height: f32,
     icon_width: f32,
@@ -385,6 +491,42 @@ mod tests {
         assert_eq!(status_icon_frame(false, false, 32, 33), None);
         assert_eq!(status_icon_frame(false, true, 32, 33), Some(33));
         assert_eq!(status_icon_frame(true, true, 32, 33), Some(32));
+    }
+
+    #[test]
+    fn text_status_rows_match_the_reference_screenshot_layout() {
+        let mut ship = Ship::default();
+        ship.gun_level = 2;
+        ship.bomb_level = 1;
+        ship.proximity_bombs = true;
+        ship.shrapnel_upgrades = 10;
+        ship.multifire_capable = true;
+        ship.multifire = true;
+        ship.stealth_capable = true;
+        ship.cloak_capable = true;
+        ship.decoys = 1;
+        ship.portals = 1;
+        let rows = text_status_rows(&ship);
+        let text = |index: usize| rows[index].as_ref().map(|row| row.text.as_str());
+        assert_eq!(text(0), Some("Gun2"));
+        assert_eq!(text(1), Some("PBomb1-10"));
+        assert_eq!(text(2), Some(" Multi "));
+        assert!(rows[2].as_ref().unwrap().active);
+        assert_eq!(text(3), Some("Stealth"));
+        assert_eq!(rows[3].as_ref().unwrap().color, TextColor::Blue);
+        assert!(!rows[3].as_ref().unwrap().active);
+        assert_eq!(text(4), Some(" Cloak "));
+        assert_eq!(text(5), None, "no X-Radar leaves its row blank");
+        assert_eq!(text(7), None, "no Bursts leaves its row blank");
+        assert_eq!(text(9), Some("Decoys:1"));
+        assert_eq!(text(13), Some("Portals:1"));
+
+        ship.bouncing_bullets = true;
+        ship.proximity_bombs = false;
+        ship.shrapnel_upgrades = 0;
+        let rows = text_status_rows(&ship);
+        assert_eq!(rows[0].as_ref().unwrap().text, "BGun2");
+        assert_eq!(rows[1].as_ref().unwrap().text, "Bomb1");
     }
 
     #[test]

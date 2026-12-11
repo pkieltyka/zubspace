@@ -54,7 +54,7 @@ pub(crate) fn update_frequency_for_runtime_instant_at_tick(
         return ReliableLifecycleMutationOutcome::TerminalNoop;
     }
     let mut state_guard = state.lock().expect("server state should not be poisoned");
-    if state_guard.config.free_for_all {
+    if !crate::team_play::frequency_change_allowed(&state_guard, frequency) {
         crate::security::log_security_reject(player_id, "frequency_change", "free_for_all");
         return ReliableLifecycleMutationOutcome::TerminalNoop;
     }
