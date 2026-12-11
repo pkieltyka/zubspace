@@ -118,7 +118,7 @@ or WASD with `,` `.` `/`. Mapping is in `src/input.rs`
 | Thrust / reverse | Up or W / Down or S (held) |
 | Turn | Left or A / Right or D (held) |
 | Afterburner | Hold Shift while thrusting or reversing |
-| Guns | Ctrl, X or `,`; hold to keep firing. X and `,` also fire while Shift is held |
+| Guns | Ctrl, X or `,`; hold to keep firing. X and `,` also fire while Shift is held. On a Mac, where the system takes Ctrl+arrow for Mission Control and switching desktops, X fires with the arrow keys |
 | Bomb | Tab, Z or `.` |
 | Mine | Shift+Tab, Shift+Z, Shift+`.`, or M |
 | Repel | Q, `/`, or Shift+Ctrl |
@@ -158,7 +158,7 @@ Key repeat does not count as a new press.
 | S | Spectate |
 | Q | Leave the zone |
 | K | Controls guide (also F1) |
-| F | Fullscreen (in Chrome and Edge this also keeps the arrow keys from the system, so Ctrl+arrow on a Mac steers and fires instead of switching desktops; Safari and Firefox can't, so Mac players there can turn off those shortcuts under System Settings → Keyboard → Keyboard Shortcuts → Mission Control) |
+| F | Fullscreen |
 | T | Status display: icons, or a text column on the left |
 | N | Ship names: centred above the ship, or at its lower right (a low-energy reading then takes the name's line and the name drops one line) |
 | I | Zone news (any key closes it) |
